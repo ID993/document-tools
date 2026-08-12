@@ -7,8 +7,8 @@ namespace WatermarkApp.Services;
 
 public class PdfWatermarkService
 {
-    private const double MaxWatermarkWidthPercentage = 0.30;
-    private const double MaxWatermarkHeightPercentage = 0.20;
+    private const double MaxWatermarkWidthPercentage = 0.15;
+    private const double MaxWatermarkHeightPercentage = 0.10;
 
     public void ApplyWatermark(
         string inputPath,

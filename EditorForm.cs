@@ -11,13 +11,8 @@ public class EditorForm : Form
     private readonly ImageEditorService _editorService = new();
     private readonly PdfExportService _pdfExportService = new();
 
-    // Originalna full-resolution slika.
-    // SAMO ona se koristi za finalni crop/export.
     private Bitmap? _sourceImage;
-
-    // Smanjena verzija samo za prikaz.
     private Bitmap? _previewImage;
-
     private Bitmap? _watermarkImage;
 
     private string? _sourcePath;
@@ -41,19 +36,24 @@ public class EditorForm : Form
     private readonly Label _opacityLabel;
     private readonly TextBox _opacityInput;
 
+    private readonly Label _watermarkScaleLabel;
+    private readonly TextBox _watermarkScaleInput;
+
     private readonly Button _placeWatermarkButton;
     private readonly Button _clearWatermarkButton;
 
-    private readonly Button _saveImageButton;
-    private readonly Button _savePdfButton;
+    private readonly Button _saveAsButton;
 
     public EditorForm()
     {
-        Text = "Map editor";
+        Text =
+            "Editor karte";
 
-        // Editor se odmah otvara maksimiziran.
-        WindowState =
-            FormWindowState.Maximized;
+        Width =
+            1300;
+
+        Height =
+            850;
 
         MinimumSize =
             new Size(
@@ -63,7 +63,11 @@ public class EditorForm : Form
         StartPosition =
             FormStartPosition.CenterParent;
 
-        AllowDrop = true;
+        AllowDrop =
+            true;
+
+        KeyPreview =
+            true;
 
         using (var iconStream =
             EmbeddedResourceHelper.GetAppIconStream())
@@ -75,9 +79,9 @@ public class EditorForm : Form
                 (Icon)loadedIcon.Clone();
         }
 
-        // --------------------------------------------------------
-        // LEFT PANEL
-        // --------------------------------------------------------
+        // ========================================================
+        // SIDE PANEL
+        // ========================================================
 
         var sidePanel =
             new Panel
@@ -85,19 +89,22 @@ public class EditorForm : Form
                 Dock =
                     DockStyle.Left,
 
-                Width = 300,
+                Width =
+                    320,
 
                 Padding =
                     new Padding(15),
 
-                AutoScroll = true,
+                AutoScroll =
+                    true,
 
-                AllowDrop = true
+                AllowDrop =
+                    true
             };
 
-        // --------------------------------------------------------
+        // ========================================================
         // CANVAS
-        // --------------------------------------------------------
+        // ========================================================
 
         _canvas =
             new ImageEditorCanvas
@@ -105,27 +112,30 @@ public class EditorForm : Form
                 Dock =
                     DockStyle.Fill,
 
-                AllowDrop = true
+                AllowDrop =
+                    true
             };
 
-        // Redoslijed je namjeran zbog Dock ponašanja.
-        Controls.Add(_canvas);
-        Controls.Add(sidePanel);
+        Controls.Add(
+            _canvas);
 
-        // --------------------------------------------------------
+        Controls.Add(
+            sidePanel);
+
+        // ========================================================
         // OPEN
-        // --------------------------------------------------------
+        // ========================================================
 
         _openButton =
             new Button
             {
                 Text =
-                    "Otvori datoteku",
+                    "Otvori kartu",
 
                 Left = 15,
                 Top = 20,
 
-                Width = 250,
+                Width = 270,
                 Height = 40
             };
 
@@ -138,13 +148,13 @@ public class EditorForm : Form
                 Left = 15,
                 Top = 75,
 
-                Width = 250,
-                Height = 90
+                Width = 270,
+                Height = 80
             };
 
-        // --------------------------------------------------------
-        // PAPER FORMAT
-        // --------------------------------------------------------
+        // ========================================================
+        // FORMAT
+        // ========================================================
 
         var formatLabel =
             new Label
@@ -153,23 +163,25 @@ public class EditorForm : Form
                     "Format:",
 
                 Left = 15,
-                Top = 175,
+                Top = 165,
 
-                AutoSize = true
+                AutoSize =
+                    true
             };
 
         _paperFormatComboBox =
             new ComboBox
             {
                 Left = 15,
-                Top = 200,
+                Top = 190,
 
-                Width = 250,
+                Width = 270,
 
                 DropDownStyle =
                     ComboBoxStyle.DropDownList,
 
-                Enabled = false
+                Enabled =
+                    false
             };
 
         _paperFormatComboBox.Items.AddRange(
@@ -182,11 +194,12 @@ public class EditorForm : Form
                 "Cijela slika"
             });
 
-        _paperFormatComboBox.SelectedIndex = 0;
+        _paperFormatComboBox.SelectedIndex =
+            0;
 
-        // --------------------------------------------------------
+        // ========================================================
         // ORIENTATION
-        // --------------------------------------------------------
+        // ========================================================
 
         var orientationLabel =
             new Label
@@ -195,9 +208,10 @@ public class EditorForm : Form
                     "Orijentacija:",
 
                 Left = 15,
-                Top = 240,
+                Top = 230,
 
-                AutoSize = true
+                AutoSize =
+                    true
             };
 
         _portraitRadioButton =
@@ -207,13 +221,16 @@ public class EditorForm : Form
                     "Portret",
 
                 Left = 15,
-                Top = 265,
+                Top = 255,
 
-                AutoSize = true,
+                AutoSize =
+                    true,
 
-                Checked = true,
+                Checked =
+                    true,
 
-                Enabled = false
+                Enabled =
+                    false
             };
 
         _landscapeRadioButton =
@@ -223,43 +240,47 @@ public class EditorForm : Form
                     "Pejzaž",
 
                 Left = 110,
-                Top = 265,
+                Top = 255,
 
-                AutoSize = true,
+                AutoSize =
+                    true,
 
-                Enabled = false
+                Enabled =
+                    false
             };
 
-        // --------------------------------------------------------
+        // ========================================================
         // CROP INFO
-        // --------------------------------------------------------
+        // ========================================================
 
         _cropInfoLabel =
             new Label
             {
-                Text = "",
+                Text =
+                    "",
 
                 Left = 15,
-                Top = 305,
+                Top = 290,
 
-                Width = 250,
-                Height = 80
+                Width = 270,
+                Height = 75
             };
 
-        // --------------------------------------------------------
+        // ========================================================
         // OPACITY
-        // --------------------------------------------------------
+        // ========================================================
 
         _opacityLabel =
             new Label
             {
                 Text =
-                    "Prozirnost vodenog žiga (%):",
+                    "Opacity vodenog žiga (%):",
 
                 Left = 15,
-                Top = 395,
+                Top = 375,
 
-                AutoSize = true
+                AutoSize =
+                    true
             };
 
         _opacityInput =
@@ -269,50 +290,85 @@ public class EditorForm : Form
                     "15",
 
                 Left = 15,
-                Top = 420,
+                Top = 400,
 
                 Width = 100,
 
-                Enabled = false
+                Enabled =
+                    false
             };
 
-        // --------------------------------------------------------
+        // ========================================================
+        // WATERMARK SCALE
+        // ========================================================
+
+        _watermarkScaleLabel =
+            new Label
+            {
+                Text =
+                    "Veličina vodenog žiga (%):",
+
+                Left = 15,
+                Top = 440,
+
+                AutoSize =
+                    true
+            };
+
+        _watermarkScaleInput =
+            new TextBox
+            {
+                Text =
+                    "50",
+
+                Left = 15,
+                Top = 465,
+
+                Width = 100,
+
+                Enabled =
+                    false
+            };
+
+        // ========================================================
         // WATERMARK BUTTONS
-        // --------------------------------------------------------
+        // ========================================================
 
         _placeWatermarkButton =
             new Button
             {
                 Text =
-                    "Postavi vodeni žig",
+                    "Postavi vodeni žig (F2)",
 
                 Left = 15,
-                Top = 460,
+                Top = 505,
 
-                Width = 250,
+                Width = 270,
                 Height = 35,
 
-                Enabled = false
+                Enabled =
+                    false
             };
 
         _clearWatermarkButton =
             new Button
             {
                 Text =
-                    "Ukloni vodeni žig",
+                    "Ukloni vodeni žig (F3)",
 
                 Left = 15,
-                Top = 505,
+                Top = 550,
 
-                Width = 250,
+                Width = 270,
                 Height = 35,
 
-                Enabled = false
+                Enabled =
+                    false
             };
 
-        // --------------------------------------------------------
+        // ========================================================
         // FIT
-        // --------------------------------------------------------
+        // ========================================================
 
         _fitButton =
             new Button
@@ -321,64 +377,55 @@ public class EditorForm : Form
                     "Prilagodi prikazu",
 
                 Left = 15,
-                Top = 550,
+                Top = 600,
 
-                Width = 250,
+                Width = 270,
                 Height = 35,
 
-                Enabled = false
+                Enabled =
+                    false
             };
 
-        // --------------------------------------------------------
-        // SAVE
-        // --------------------------------------------------------
+        // ========================================================
+        // SAVE AS
+        // ========================================================
 
-        _saveImageButton =
+        _saveAsButton =
             new Button
             {
                 Text =
-                    "Spremi kao sliku",
-
-                Left = 15,
-                Top = 605,
-
-                Width = 250,
-                Height = 40,
-
-                Enabled = false
-            };
-
-        _savePdfButton =
-            new Button
-            {
-                Text =
-                    "Spremi kao PDF",
+                    "Spremi kao...",
 
                 Left = 15,
                 Top = 655,
 
-                Width = 250,
-                Height = 40,
+                Width = 270,
+                Height = 45,
 
-                Enabled = false
+                Enabled =
+                    false
             };
+
+        // ========================================================
+        // STATUS
+        // ========================================================
 
         _statusLabel =
             new Label
             {
                 Text =
-                    "Povuci JPG/TIFF na editor ili klikni \"Otvori datoteku\".",
+                    "Povuci JPG/TIFF na editor ili klikni \"Otvori kartu\".",
 
                 Left = 15,
-                Top = 710,
+                Top = 720,
 
-                Width = 250,
-                Height = 80
+                Width = 270,
+                Height = 70
             };
 
-        // --------------------------------------------------------
+        // ========================================================
         // ADD CONTROLS
-        // --------------------------------------------------------
+        // ========================================================
 
         sidePanel.Controls.Add(
             _openButton);
@@ -411,6 +458,12 @@ public class EditorForm : Form
             _opacityInput);
 
         sidePanel.Controls.Add(
+            _watermarkScaleLabel);
+
+        sidePanel.Controls.Add(
+            _watermarkScaleInput);
+
+        sidePanel.Controls.Add(
             _placeWatermarkButton);
 
         sidePanel.Controls.Add(
@@ -420,23 +473,20 @@ public class EditorForm : Form
             _fitButton);
 
         sidePanel.Controls.Add(
-            _saveImageButton);
-
-        sidePanel.Controls.Add(
-            _savePdfButton);
+            _saveAsButton);
 
         sidePanel.Controls.Add(
             _statusLabel);
 
-        // --------------------------------------------------------
-        // WATERMARK
-        // --------------------------------------------------------
+        // ========================================================
+        // WATERMARK RESOURCE
+        // ========================================================
 
         LoadWatermark();
 
-        // --------------------------------------------------------
+        // ========================================================
         // EVENTS
-        // --------------------------------------------------------
+        // ========================================================
 
         _openButton.Click +=
             OpenButton_Click;
@@ -453,6 +503,9 @@ public class EditorForm : Form
         _opacityInput.TextChanged +=
             OpacityInput_TextChanged;
 
+        _watermarkScaleInput.TextChanged +=
+            WatermarkScaleInput_TextChanged;
+
         _placeWatermarkButton.Click +=
             PlaceWatermarkButton_Click;
 
@@ -463,11 +516,8 @@ public class EditorForm : Form
             (_, _) =>
                 _canvas.FitToView();
 
-        _saveImageButton.Click +=
-            SaveImageButton_Click;
-
-        _savePdfButton.Click +=
-            SavePdfButton_Click;
+        _saveAsButton.Click +=
+            SaveAsButton_Click;
 
         _canvas.CropChanged +=
             (_, _) =>
@@ -477,9 +527,12 @@ public class EditorForm : Form
             (_, _) =>
                 UpdateWatermarkStatus();
 
-        // --------------------------------------------------------
+        KeyDown +=
+            EditorForm_KeyDown;
+
+        // ========================================================
         // DRAG & DROP
-        // --------------------------------------------------------
+        // ========================================================
 
         DragEnter +=
             EditorForm_DragEnter;
@@ -511,17 +564,19 @@ public class EditorForm : Form
                 .GetWatermarkStream();
 
         using var image =
-            Image.FromStream(stream);
+            Image.FromStream(
+                stream);
 
         _watermarkImage =
-            new Bitmap(image);
+            new Bitmap(
+                image);
 
         _canvas.SetWatermarkImage(
             _watermarkImage);
     }
 
     // ============================================================
-    // OPEN VIA FILE EXPLORER
+    // OPEN
     // ============================================================
 
     private void OpenButton_Click(
@@ -578,11 +633,9 @@ public class EditorForm : Form
             return;
         }
 
-        string filePath =
-            files[0];
-
         e.Effect =
-            IsSupportedEditorFile(filePath)
+            IsSupportedEditorFile(
+                files[0])
                 ? DragDropEffects.Copy
                 : DragDropEffects.None;
     }
@@ -633,7 +686,7 @@ public class EditorForm : Form
     }
 
     // ============================================================
-    // ACTUAL IMAGE LOADING
+    // LOAD IMAGE
     // ============================================================
 
     private void LoadImageFile(
@@ -670,10 +723,9 @@ public class EditorForm : Form
                 return;
             }
 
-            // Prvo učitaj novu sliku.
-            // Staru ne diramo dok ne znamo da je nova ispravna.
             newSourceImage =
-                new Bitmap(filePath);
+                new Bitmap(
+                    filePath);
 
             if (newSourceImage.HorizontalResolution <= 0
                 || newSourceImage.VerticalResolution <= 0)
@@ -682,13 +734,10 @@ public class EditorForm : Form
                     "Slika nema ispravan DPI metadata.");
             }
 
-            // Smanjeni preview.
             newPreviewImage =
                 CreatePreviewBitmap(
                     newSourceImage);
 
-            // Nova slika je uspješno učitana.
-            // Tek sada možemo obrisati staru.
             _sourceImage?.Dispose();
             _previewImage?.Dispose();
 
@@ -719,6 +768,9 @@ public class EditorForm : Form
             _opacityInput.Enabled =
                 true;
 
+            _watermarkScaleInput.Enabled =
+                true;
+
             _fitButton.Enabled =
                 true;
 
@@ -732,9 +784,7 @@ public class EditorForm : Form
                 Math.Abs(
                     _sourceImage.HorizontalResolution
                     - 300f) < 2f
-
                 &&
-
                 Math.Abs(
                     _sourceImage.VerticalResolution
                     - 300f) < 2f;
@@ -755,7 +805,7 @@ public class EditorForm : Form
             UpdateCropFromSettings();
 
             _statusLabel.Text =
-                "Datoteka je učitana.";
+                "Karta je učitana.";
         }
         catch (Exception ex)
         {
@@ -771,14 +821,12 @@ public class EditorForm : Form
     }
 
     // ============================================================
-    // PREVIEW CREATION
+    // PREVIEW
     // ============================================================
 
     private static Bitmap CreatePreviewBitmap(
         Bitmap sourceImage)
     {
-        // Veći broj = kvalitetniji preview, ali sporiji.
-        // 2500 je dobar početni kompromis.
         const int maxPreviewDimension =
             2500;
 
@@ -793,8 +841,6 @@ public class EditorForm : Form
                 sourceWidth,
                 sourceHeight);
 
-        // Ako je slika već mala,
-        // samo napravi kopiju.
         if (largestDimension
             <= maxPreviewDimension)
         {
@@ -810,13 +856,15 @@ public class EditorForm : Form
             Math.Max(
                 1,
                 (int)Math.Round(
-                    sourceWidth * scale));
+                    sourceWidth
+                    * scale));
 
         int previewHeight =
             Math.Max(
                 1,
                 (int)Math.Round(
-                    sourceHeight * scale));
+                    sourceHeight
+                    * scale));
 
         var previewBitmap =
             new Bitmap(
@@ -856,7 +904,7 @@ public class EditorForm : Form
     }
 
     // ============================================================
-    // CROP SETTINGS
+    // CROP
     // ============================================================
 
     private void CropSettingsChanged(
@@ -944,7 +992,7 @@ public class EditorForm : Form
 
         _cropInfoLabel.Text =
             $"Izrez: {crop.Width} × {crop.Height} px\n" +
-            $"Pozicija: X={crop.X}, Y={crop.Y}\n" +
+            $"Položaj: X={crop.X}, Y={crop.Y}\n" +
             "Lijevi klik i povlačenje = pomicanje izreza";
     }
 
@@ -960,10 +1008,7 @@ public class EditorForm : Form
         _clearWatermarkButton.Enabled =
             enabled;
 
-        _saveImageButton.Enabled =
-            enabled;
-
-        _savePdfButton.Enabled =
+        _saveAsButton.Enabled =
             enabled;
     }
 
@@ -989,23 +1034,15 @@ public class EditorForm : Form
     private bool TryGetOpacity(
         out float opacity)
     {
-        opacity = 0f;
-
-        string text =
-            _opacityInput.Text.Trim();
+        opacity =
+            0f;
 
         if (!int.TryParse(
-            text,
+            _opacityInput.Text.Trim(),
             out int percentage))
         {
-            MessageBox.Show(
-                "Unesi ispravan cijeli broj za prozirnost.",
-                "Neispravna prozirnost",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
-
-            _opacityInput.Focus();
-            _opacityInput.SelectAll();
+            ShowOpacityError(
+                "Unesi ispravan cijeli broj za opacity.");
 
             return false;
         }
@@ -1013,15 +1050,9 @@ public class EditorForm : Form
         if (percentage < 1
             || percentage > 100)
         {
-            MessageBox.Show(
-                $"Prozirnost {percentage}% nije dopuštena.\n\n" +
-                "Unesi vrijednost između 1 i 100.",
-                "Neispravna prozirnost.",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
-
-            _opacityInput.Focus();
-            _opacityInput.SelectAll();
+            ShowOpacityError(
+                $"Opacity {percentage}% nije dopušten.\n\n" +
+                "Unesi vrijednost između 1 i 100.");
 
             return false;
         }
@@ -1032,6 +1063,83 @@ public class EditorForm : Form
         return true;
     }
 
+    private void ShowOpacityError(
+        string message)
+    {
+        MessageBox.Show(
+            message,
+            "Neispravan opacity",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Warning);
+
+        _opacityInput.Focus();
+        _opacityInput.SelectAll();
+    }
+
+    // ============================================================
+    // WATERMARK SCALE
+    // ============================================================
+
+    private void WatermarkScaleInput_TextChanged(
+        object? sender,
+        EventArgs e)
+    {
+        if (int.TryParse(
+            _watermarkScaleInput.Text.Trim(),
+            out int percentage)
+            && percentage >= 1
+            && percentage <= 200)
+        {
+            _canvas.SetWatermarkScale(
+                percentage / 100f);
+        }
+    }
+
+    private bool TryGetWatermarkScale(
+        out float scale)
+    {
+        scale =
+            1f;
+
+        if (!int.TryParse(
+            _watermarkScaleInput.Text.Trim(),
+            out int percentage))
+        {
+            ShowWatermarkScaleError(
+                "Unesi ispravan cijeli broj za veličinu vodenog žiga.");
+
+            return false;
+        }
+
+        if (percentage < 1
+            || percentage > 200)
+        {
+            ShowWatermarkScaleError(
+                $"Veličina {percentage}% nije dopuštena.\n\n" +
+                "Unesi vrijednost između 1 i 200.");
+
+            return false;
+        }
+
+        scale =
+            percentage / 100f;
+
+        return true;
+    }
+
+    private void ShowWatermarkScaleError(
+        string message)
+    {
+        MessageBox.Show(
+            message,
+            "Neispravna veličina vodenog žiga",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Warning);
+
+        _watermarkScaleInput.Focus();
+        _watermarkScaleInput.SelectAll();
+    }
+
     // ============================================================
     // WATERMARK
     // ============================================================
@@ -1039,6 +1147,11 @@ public class EditorForm : Form
     private void PlaceWatermarkButton_Click(
         object? sender,
         EventArgs e)
+    {
+        StartWatermarkPlacement();
+    }
+
+    private void StartWatermarkPlacement()
     {
         if (!_cropIsValid)
             return;
@@ -1049,18 +1162,32 @@ public class EditorForm : Form
             return;
         }
 
+        if (!TryGetWatermarkScale(
+            out float scale))
+        {
+            return;
+        }
+
         _canvas.SetWatermarkOpacity(
             opacity);
+
+        _canvas.SetWatermarkScale(
+            scale);
 
         _canvas.BeginWatermarkPlacement();
 
         _statusLabel.Text =
-            "Klikni na željeno mjesto unutar zelenog područja izreza.";
+            "Klikni na željeno mjesto unutar zelenog izreza.";
     }
 
     private void ClearWatermarkButton_Click(
         object? sender,
         EventArgs e)
+    {
+        RemoveWatermark();
+    }
+
+    private void RemoveWatermark()
     {
         _canvas.ClearWatermark();
 
@@ -1070,62 +1197,84 @@ public class EditorForm : Form
 
     private void UpdateWatermarkStatus()
     {
-        if (_canvas.WatermarkCenter
-            is null)
+        _statusLabel.Text =
+            _canvas.WatermarkCenter is null
+                ? "Vodeni žig nije postavljen."
+                : "Vodeni žig je postavljen.";
+    }
+
+    // ============================================================
+    // KEYBOARD SHORTCUTS
+    // ============================================================
+
+    private void EditorForm_KeyDown(
+        object? sender,
+        KeyEventArgs e)
+    {
+        // F2 = postavi vodeni žig
+        if (e.KeyCode == Keys.F2)
         {
-            _statusLabel.Text =
-                "Vodeni žig nije postavljen.";
+            if (_cropIsValid)
+            {
+                StartWatermarkPlacement();
+
+                e.Handled =
+                    true;
+
+                e.SuppressKeyPress =
+                    true;
+            }
+
+            return;
         }
-        else
+
+        // F3 = ukloni vodeni žig
+        if (e.KeyCode == Keys.F3)
         {
-            _statusLabel.Text =
-                "Vodeni žig je postavljen.";
+            if (_canvas.WatermarkCenter
+                is not null)
+            {
+                RemoveWatermark();
+
+                e.Handled =
+                    true;
+
+                e.SuppressKeyPress =
+                    true;
+            }
         }
     }
 
     // ============================================================
-    // SAVE IMAGE
+    // SAVE AS...
     // ============================================================
 
-    private void SaveImageButton_Click(
+    private void SaveAsButton_Click(
         object? sender,
         EventArgs e)
     {
         if (!CanExport())
             return;
 
-        string sourceExtension =
-            Path.GetExtension(
-                _sourcePath!)
-            .ToLowerInvariant();
-
-        bool isTiff =
-            sourceExtension
-                is ".tif"
-                or ".tiff";
-
-        string filter =
-            isTiff
-                ? "TIFF|*.tif"
-                : "JPEG|*.jpg";
-
-        string outputExtension =
-            isTiff
-                ? ".tif"
-                : ".jpg";
-
         using var dialog =
             new SaveFileDialog
             {
                 Title =
-                    "Spremi obrađenu sliku",
+                    "Spremi kao",
 
                 Filter =
-                    filter,
+                    "JPG (*.jpg)|*.jpg|" +
+                    "JPEG (*.jpeg)|*.jpeg|" +
+                    "TIFF (*.tif)|*.tif|" +
+                    "TIFF (*.tiff)|*.tiff|" +
+                    "PNG (*.png)|*.png|" +
+                    "PDF (*.pdf)|*.pdf",
+
+                FilterIndex =
+                    GetInitialSaveFilterIndex(),
 
                 FileName =
-                    BuildSuggestedName(
-                        outputExtension),
+                    BuildSuggestedBaseName(),
 
                 InitialDirectory =
                     Path.GetDirectoryName(
@@ -1144,8 +1293,17 @@ public class EditorForm : Form
             return;
         }
 
+        string extension =
+            GetExtensionForFilterIndex(
+                dialog.FilterIndex);
+
+        string outputPath =
+            Path.ChangeExtension(
+                dialog.FileName,
+                extension);
+
         if (IsOriginalPath(
-            dialog.FileName))
+            outputPath))
         {
             MessageBox.Show(
                 "Originalna datoteka se ne smije prepisati.\n\n" +
@@ -1160,6 +1318,9 @@ public class EditorForm : Form
         float opacity =
             GetOpacityForExport();
 
+        float watermarkScale =
+            GetWatermarkScaleForExport();
+
         using Bitmap output =
             _editorService
                 .CreateEditedBitmap(
@@ -1167,84 +1328,83 @@ public class EditorForm : Form
                     _canvas.CropRectangle,
                     _canvas.WatermarkCenter,
                     _watermarkImage!,
-                    opacity);
+                    opacity,
+                    watermarkScale);
+
+        // --------------------------------------------------------
+        // PDF
+        // --------------------------------------------------------
+
+        if (extension == ".pdf")
+        {
+            _pdfExportService
+                .SaveBitmapAsPdf(
+                    output,
+                    outputPath);
+
+            MessageBox.Show(
+                $"PDF je spremljen:\n\n{outputPath}",
+                "Gotovo",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+
+            return;
+        }
+
+        // --------------------------------------------------------
+        // IMAGE
+        // --------------------------------------------------------
 
         _editorService
-            .SaveInSameFormat(
+            .SaveImage(
                 output,
-                _sourcePath!,
-                dialog.FileName);
+                outputPath);
 
         MessageBox.Show(
-            $"Slika je spremljena:\n\n{dialog.FileName}",
+            $"Slika je spremljena:\n\n{outputPath}",
             "Gotovo",
             MessageBoxButtons.OK,
             MessageBoxIcon.Information);
     }
 
     // ============================================================
-    // SAVE PDF
+    // SAVE FORMAT
     // ============================================================
 
-    private void SavePdfButton_Click(
-        object? sender,
-        EventArgs e)
+    private int GetInitialSaveFilterIndex()
     {
-        if (!CanExport())
-            return;
+        if (_sourcePath is null)
+            return 1;
 
-        using var dialog =
-            new SaveFileDialog
-            {
-                Title =
-                    "Spremi kao PDF",
+        string extension =
+            Path.GetExtension(
+                _sourcePath)
+            .ToLowerInvariant();
 
-                Filter =
-                    "PDF|*.pdf",
-
-                FileName =
-                    BuildSuggestedName(
-                        ".pdf"),
-
-                InitialDirectory =
-                    Path.GetDirectoryName(
-                        _sourcePath!),
-
-                AddExtension =
-                    true,
-
-                OverwritePrompt =
-                    true
-            };
-
-        if (dialog.ShowDialog()
-            != DialogResult.OK)
+        return extension switch
         {
-            return;
-        }
+            ".jpg" => 1,
+            ".jpeg" => 2,
+            ".tif" => 3,
+            ".tiff" => 4,
+            _ => 1
+        };
+    }
 
-        float opacity =
-            GetOpacityForExport();
+    private static string GetExtensionForFilterIndex(
+        int filterIndex)
+    {
+        return filterIndex switch
+        {
+            1 => ".jpg",
+            2 => ".jpeg",
+            3 => ".tif",
+            4 => ".tiff",
+            5 => ".png",
+            6 => ".pdf",
 
-        using Bitmap output =
-            _editorService
-                .CreateEditedBitmap(
-                    _sourceImage!,
-                    _canvas.CropRectangle,
-                    _canvas.WatermarkCenter,
-                    _watermarkImage!,
-                    opacity);
-
-        _pdfExportService
-            .SaveBitmapAsPdf(
-                output,
-                dialog.FileName);
-
-        MessageBox.Show(
-            $"PDF je spremljen:\n\n{dialog.FileName}",
-            "Gotovo",
-            MessageBoxButtons.OK,
-            MessageBoxIcon.Information);
+            _ => ".jpg"
+        };
     }
 
     // ============================================================
@@ -1267,10 +1427,19 @@ public class EditorForm : Form
         }
 
         if (_canvas.WatermarkCenter
-            is not null
-            && !TryGetOpacity(out _))
+            is not null)
         {
-            return false;
+            if (!TryGetOpacity(
+                out _))
+            {
+                return false;
+            }
+
+            if (!TryGetWatermarkScale(
+                out _))
+            {
+                return false;
+            }
         }
 
         return true;
@@ -1278,8 +1447,6 @@ public class EditorForm : Form
 
     private float GetOpacityForExport()
     {
-        // Ako watermark nije postavljen,
-        // vrijednost se ionako neće koristiti.
         if (_canvas.WatermarkCenter
             is null)
         {
@@ -1290,10 +1457,28 @@ public class EditorForm : Form
             out float opacity))
         {
             throw new InvalidOperationException(
-                "Prozirnost nije ispravna.");
+                "Opacity nije ispravan.");
         }
 
         return opacity;
+    }
+
+    private float GetWatermarkScaleForExport()
+    {
+        if (_canvas.WatermarkCenter
+            is null)
+        {
+            return 1f;
+        }
+
+        if (!TryGetWatermarkScale(
+            out float scale))
+        {
+            throw new InvalidOperationException(
+                "Veličina vodenog žiga nije ispravna.");
+        }
+
+        return scale;
     }
 
     // ============================================================
@@ -1333,8 +1518,11 @@ public class EditorForm : Form
             : PaperOrientation.Portrait;
     }
 
-    private string BuildSuggestedName(
-        string extension)
+    // ============================================================
+    // FILE NAMES
+    // ============================================================
+
+    private string BuildSuggestedBaseName()
     {
         string baseName =
             Path.GetFileNameWithoutExtension(
@@ -1347,7 +1535,7 @@ public class EditorForm : Form
             == PaperFormat.FullImage)
         {
             return
-                $"{baseName}_edit{extension}";
+                $"{baseName}_edited";
         }
 
         string orientation =
@@ -1357,7 +1545,7 @@ public class EditorForm : Form
                 : "landscape";
 
         return
-            $"{baseName}_{format}_{orientation}_crop{extension}";
+            $"{baseName}_{format}_{orientation}_crop";
     }
 
     private bool IsOriginalPath(

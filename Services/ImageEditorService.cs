@@ -10,6 +10,10 @@ public class ImageEditorService
     private const float MaxWatermarkWidthPercentage = 0.30f;
     private const float MaxWatermarkHeightPercentage = 0.20f;
 
+    // 100 je stvarao nepotrebno velike JPEG datoteke.
+    // 92 daje vrlo visoku kvalitetu uz razumniju kompresiju.
+    private const long JpegQuality = 80L;
+
     public Size GetCropPixelSize(
         PaperFormat format,
         PaperOrientation orientation,
@@ -30,7 +34,7 @@ public class ImageEditorService
             PaperFormat.A1 => (594.0, 841.0),
 
             _ => throw new ArgumentException(
-                "Za cijelu sliku nije potrebno računati crop format.")
+                "Za cijelu sliku nije potrebno računati izrez.")
         };
 
         if (orientation == PaperOrientation.Landscape)
@@ -57,7 +61,8 @@ public class ImageEditorService
         Rectangle cropRectangle,
         PointF? watermarkCenterInSource,
         Image watermarkImage,
-        float opacity)
+        float opacity,
+        float watermarkScale)
     {
         if (cropRectangle.X < 0
             || cropRectangle.Y < 0
@@ -66,21 +71,32 @@ public class ImageEditorService
         {
             throw new ArgumentOutOfRangeException(
                 nameof(cropRectangle),
-                "Crop područje izlazi izvan originalne slike.");
+                "Područje izreza izlazi izvan originalne slike.");
         }
 
         if (opacity < 0f || opacity > 1f)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(opacity),
-                "Prozirnost mora biti između 0 i 1.");
+                "Opacity mora biti između 0 i 1.");
         }
 
+        if (watermarkScale <= 0f
+            || watermarkScale > 2f)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(watermarkScale),
+                "Veličina vodenog žiga mora biti između 1% i 200%.");
+        }
+
+        // Izrez se radi direktno iz originalne slike.
+        // Ne mijenjamo dimenzije piksela.
         Bitmap outputBitmap =
             sourceImage.Clone(
                 cropRectangle,
                 PixelFormat.Format24bppRgb);
 
+        // Čuvamo DPI originala.
         if (sourceImage.HorizontalResolution > 0
             && sourceImage.VerticalResolution > 0)
         {
@@ -95,7 +111,8 @@ public class ImageEditorService
         }
 
         using var graphics =
-            Graphics.FromImage(outputBitmap);
+            Graphics.FromImage(
+                outputBitmap);
 
         graphics.CompositingMode =
             CompositingMode.SourceOver;
@@ -122,16 +139,28 @@ public class ImageEditorService
              * MaxWatermarkHeightPercentage)
             / watermarkImage.Height;
 
-        float scale =
+        float baseScale =
             Math.Min(
                 widthScale,
                 heightScale);
 
+        float finalScale =
+            baseScale
+            * watermarkScale;
+
         int watermarkWidth =
-            (int)(watermarkImage.Width * scale);
+            Math.Max(
+                1,
+                (int)Math.Round(
+                    watermarkImage.Width
+                    * finalScale));
 
         int watermarkHeight =
-            (int)(watermarkImage.Height * scale);
+            Math.Max(
+                1,
+                (int)Math.Round(
+                    watermarkImage.Height
+                    * finalScale));
 
         float localCenterX =
             watermarkCenterInSource.Value.X
@@ -186,86 +215,108 @@ public class ImageEditorService
         return outputBitmap;
     }
 
-    public void SaveInSameFormat(
+    // ============================================================
+    // SAVE IMAGE
+    // ============================================================
+
+    public void SaveImage(
         Bitmap image,
-        string originalPath,
         string outputPath)
     {
         string extension =
-            Path.GetExtension(originalPath)
+            Path.GetExtension(outputPath)
                 .ToLowerInvariant();
 
-        if (extension is ".jpg" or ".jpeg")
+        switch (extension)
         {
-            SaveJpeg(
-                image,
-                outputPath,
-                100L);
+            case ".jpg":
+            case ".jpeg":
 
-            return;
+                SaveJpeg(
+                    image,
+                    outputPath);
+
+                return;
+
+            case ".tif":
+            case ".tiff":
+
+                SaveTiff(
+                    image,
+                    outputPath);
+
+                return;
+
+            case ".png":
+
+                image.Save(
+                    outputPath,
+                    ImageFormat.Png);
+
+                return;
+
+            default:
+
+                throw new NotSupportedException(
+                    $"Nepodržani izlazni format: {extension}");
         }
-
-        if (extension is ".tif" or ".tiff")
-        {
-            SaveTiff(
-                image,
-                outputPath);
-
-            return;
-        }
-
-        throw new NotSupportedException(
-            $"Nepodržani format: {extension}");
     }
+
+    // ============================================================
+    // JPEG
+    // ============================================================
 
     private static void SaveJpeg(
         Image image,
-        string outputPath,
-        long quality)
+        string outputPath)
     {
-        ImageCodecInfo encoder =
+        ImageCodecInfo jpegEncoder =
             ImageCodecInfo
                 .GetImageEncoders()
                 .First(codec =>
                     codec.FormatID
                     == ImageFormat.Jpeg.Guid);
 
-        using var parameters =
+        using var encoderParameters =
             new EncoderParameters(1);
 
-        parameters.Param[0] =
+        encoderParameters.Param[0] =
             new EncoderParameter(
                 Encoder.Quality,
-                quality);
+                JpegQuality);
 
         image.Save(
             outputPath,
-            encoder,
-            parameters);
+            jpegEncoder,
+            encoderParameters);
     }
+
+    // ============================================================
+    // TIFF
+    // ============================================================
 
     private static void SaveTiff(
         Image image,
         string outputPath)
     {
-        ImageCodecInfo encoder =
+        ImageCodecInfo tiffEncoder =
             ImageCodecInfo
                 .GetImageEncoders()
                 .First(codec =>
                     codec.FormatID
                     == ImageFormat.Tiff.Guid);
 
-        using var parameters =
+        using var encoderParameters =
             new EncoderParameters(1);
 
-        parameters.Param[0] =
+        encoderParameters.Param[0] =
             new EncoderParameter(
                 Encoder.Compression,
                 (long)EncoderValue.CompressionLZW);
 
         image.Save(
             outputPath,
-            encoder,
-            parameters);
+            tiffEncoder,
+            encoderParameters);
     }
 }

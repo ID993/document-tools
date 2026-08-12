@@ -9,24 +9,16 @@ public class ImageEditorCanvas : Control
     private const float MaxWatermarkWidthPercentage = 0.30f;
     private const float MaxWatermarkHeightPercentage = 0.20f;
 
-    // Slika koju stvarno prikazujemo na ekranu.
-    // Ovo je smanjeni preview, NE originalna full-resolution slika.
     private Image? _previewImage;
 
-    // Stvarne dimenzije originalne slike.
-    // Sve crop i watermark koordinate odnose se na ovaj prostor.
     private Size _sourceImageSize;
 
     private Image? _watermarkImage;
 
-    // Crop rectangle je uvijek izražen
-    // u koordinatama ORIGINALNE slike.
     private Rectangle _cropRectangle;
 
-    // Zoom prikaza.
     private float _zoom = 1f;
 
-    // Pozicija slike unutar canvasa.
     private PointF _pan;
 
     private bool _draggingCrop;
@@ -34,16 +26,16 @@ public class ImageEditorCanvas : Control
 
     private Point _lastMousePosition;
 
-    // Offset između mjesta gdje smo uhvatili crop
-    // i njegovog gornjeg lijevog kuta.
     private PointF _cropDragOffset;
 
     private bool _watermarkPlacementMode;
 
-    // Centar watermarka u koordinatama ORIGINALNE slike.
     private PointF? _watermarkCenter;
 
     private float _watermarkOpacity = 0.15f;
+
+    // 100% = 1.0
+    private float _watermarkScale = 1f;
 
     public event EventHandler? CropChanged;
     public event EventHandler? WatermarkChanged;
@@ -74,9 +66,9 @@ public class ImageEditorCanvas : Control
         TabStop = true;
     }
 
-    // ------------------------------------------------------------
+    // ============================================================
     // IMAGE
-    // ------------------------------------------------------------
+    // ============================================================
 
     public void SetImage(
         Image previewImage,
@@ -109,9 +101,9 @@ public class ImageEditorCanvas : Control
         Invalidate();
     }
 
-    // ------------------------------------------------------------
+    // ============================================================
     // WATERMARK
-    // ------------------------------------------------------------
+    // ============================================================
 
     public void SetWatermarkImage(
         Image watermarkImage)
@@ -134,6 +126,18 @@ public class ImageEditorCanvas : Control
         Invalidate();
     }
 
+    public void SetWatermarkScale(
+        float scale)
+    {
+        _watermarkScale =
+            Math.Clamp(
+                scale,
+                0.01f,
+                2f);
+
+        Invalidate();
+    }
+
     public void BeginWatermarkPlacement()
     {
         if (_previewImage is null)
@@ -144,6 +148,8 @@ public class ImageEditorCanvas : Control
 
         Cursor =
             Cursors.Cross;
+
+        Focus();
 
         Invalidate();
     }
@@ -166,9 +172,9 @@ public class ImageEditorCanvas : Control
         Invalidate();
     }
 
-    // ------------------------------------------------------------
+    // ============================================================
     // CROP
-    // ------------------------------------------------------------
+    // ============================================================
 
     public bool TrySetCropSize(
         Size cropSize)
@@ -184,8 +190,6 @@ public class ImageEditorCanvas : Control
             return false;
         }
 
-        // Pokušavamo zadržati trenutni centar cropa
-        // prilikom promjene A4 -> A3 itd.
         int currentCenterX =
             _cropRectangle.Width > 0
                 ? _cropRectangle.X
@@ -259,9 +263,9 @@ public class ImageEditorCanvas : Control
         Invalidate();
     }
 
-    // ------------------------------------------------------------
-    // ZOOM / VIEW
-    // ------------------------------------------------------------
+    // ============================================================
+    // VIEW
+    // ============================================================
 
     public void FitToView()
     {
@@ -286,9 +290,6 @@ public class ImageEditorCanvas : Control
                 ClientSize.Height
                 - padding * 2);
 
-        // VAŽNO:
-        // zoom računamo prema ORIGINALNIM dimenzijama,
-        // ne prema preview bitmapu.
         float zoomX =
             availableWidth
             / _sourceImageSize.Width;
@@ -327,9 +328,9 @@ public class ImageEditorCanvas : Control
         Invalidate();
     }
 
-    // ------------------------------------------------------------
-    // DRAWING
-    // ------------------------------------------------------------
+    // ============================================================
+    // DRAW
+    // ============================================================
 
     protected override void OnPaint(
         PaintEventArgs e)
@@ -351,7 +352,7 @@ public class ImageEditorCanvas : Control
                     12f);
 
             const string message =
-                "Otvori JPG ili TIFF datoteku.";
+                "Povuci JPG/TIFF kartu ovdje ili klikni \"Otvori kartu\".";
 
             SizeF size =
                 graphics.MeasureString(
@@ -372,9 +373,8 @@ public class ImageEditorCanvas : Control
             return;
         }
 
-        // Bilinear je namjerno korišten za preview.
-        // Brži je od HighQualityBicubic.
-        // Ovo NE utječe na finalni export.
+        // Brzi preview.
+        // Finalni export koristi original.
         graphics.InterpolationMode =
             InterpolationMode.Bilinear;
 
@@ -384,8 +384,6 @@ public class ImageEditorCanvas : Control
         graphics.CompositingQuality =
             CompositingQuality.HighSpeed;
 
-        // Preview bitmap se rasteže na prostor
-        // koji odgovara originalnoj slici.
         var imageRectangle =
             new RectangleF(
                 _pan.X,
@@ -401,8 +399,6 @@ public class ImageEditorCanvas : Control
             _previewImage,
             imageRectangle);
 
-        // Crop se također nalazi u koordinatama originala,
-        // pa ga pretvaramo u koordinate ekrana.
         RectangleF cropClient =
             ImageRectangleToClient(
                 _cropRectangle);
@@ -434,7 +430,7 @@ public class ImageEditorCanvas : Control
                     Color.White);
 
             graphics.DrawString(
-                "Klikni unutar područja izreza za poziciju vodenog žiga.",
+                "Klikni unutar izreza za poziciju vodenog žiga.",
                 Font,
                 brush,
                 15,
@@ -442,9 +438,17 @@ public class ImageEditorCanvas : Control
         }
     }
 
-    // ------------------------------------------------------------
-    // MOUSE DOWN
-    // ------------------------------------------------------------
+    // ============================================================
+    // MOUSE
+    // ============================================================
+
+    protected override void OnMouseEnter(
+        EventArgs e)
+    {
+        base.OnMouseEnter(e);
+
+        Focus();
+    }
 
     protected override void OnMouseDown(
         MouseEventArgs e)
@@ -460,7 +464,10 @@ public class ImageEditorCanvas : Control
             ClientToImage(
                 e.Location);
 
-        // WATERMARK PLACEMENT
+        // --------------------------------------------------------
+        // POSTAVLJANJE WATERMARKA
+        // --------------------------------------------------------
+
         if (e.Button == MouseButtons.Left
             && _watermarkPlacementMode)
         {
@@ -487,7 +494,10 @@ public class ImageEditorCanvas : Control
             return;
         }
 
-        // CROP DRAG
+        // --------------------------------------------------------
+        // POMICANJE IZREZA
+        // --------------------------------------------------------
+
         if (e.Button == MouseButtons.Left
             && Contains(
                 _cropRectangle,
@@ -501,8 +511,6 @@ public class ImageEditorCanvas : Control
                 && _cropRectangle.Height
                     == _sourceImageSize.Height;
 
-            // Ako je crop cijela slika,
-            // nema smisla pokušavati ga micati.
             if (!fullImageCrop)
             {
                 _draggingCrop =
@@ -520,8 +528,10 @@ public class ImageEditorCanvas : Control
             return;
         }
 
+        // --------------------------------------------------------
         // PAN
-        // Desni ili srednji klik + drag.
+        // --------------------------------------------------------
+
         if (e.Button == MouseButtons.Right
             || e.Button == MouseButtons.Middle)
         {
@@ -536,10 +546,6 @@ public class ImageEditorCanvas : Control
         }
     }
 
-    // ------------------------------------------------------------
-    // MOUSE MOVE
-    // ------------------------------------------------------------
-
     protected override void OnMouseMove(
         MouseEventArgs e)
     {
@@ -548,7 +554,6 @@ public class ImageEditorCanvas : Control
         if (_previewImage is null)
             return;
 
-        // POMICANJE CROPA
         if (_draggingCrop)
         {
             PointF imagePoint =
@@ -569,7 +574,6 @@ public class ImageEditorCanvas : Control
                 Math.Clamp(
                     newX,
                     0,
-
                     _sourceImageSize.Width
                     - _cropRectangle.Width);
 
@@ -577,7 +581,6 @@ public class ImageEditorCanvas : Control
                 Math.Clamp(
                     newY,
                     0,
-
                     _sourceImageSize.Height
                     - _cropRectangle.Height);
 
@@ -599,7 +602,6 @@ public class ImageEditorCanvas : Control
             return;
         }
 
-        // PAN PRIKAZA
         if (_panning)
         {
             int deltaX =
@@ -622,10 +624,6 @@ public class ImageEditorCanvas : Control
         }
     }
 
-    // ------------------------------------------------------------
-    // MOUSE UP
-    // ------------------------------------------------------------
-
     protected override void OnMouseUp(
         MouseEventArgs e)
     {
@@ -643,10 +641,6 @@ public class ImageEditorCanvas : Control
                 : Cursors.Default;
     }
 
-    // ------------------------------------------------------------
-    // ZOOM
-    // ------------------------------------------------------------
-
     protected override void OnMouseWheel(
         MouseEventArgs e)
     {
@@ -655,7 +649,6 @@ public class ImageEditorCanvas : Control
         if (_previewImage is null)
             return;
 
-        // Koordinata ispod miša prije zooma.
         PointF imagePointBeforeZoom =
             ClientToImage(
                 e.Location);
@@ -671,8 +664,6 @@ public class ImageEditorCanvas : Control
                 0.001f,
                 20f);
 
-        // Zoomiramo prema mjestu gdje se nalazi miš,
-        // a ne prema gornjem lijevom kutu.
         _pan =
             new PointF(
                 e.X
@@ -686,9 +677,9 @@ public class ImageEditorCanvas : Control
         Invalidate();
     }
 
-    // ------------------------------------------------------------
+    // ============================================================
     // WATERMARK PREVIEW
-    // ------------------------------------------------------------
+    // ============================================================
 
     private void DrawWatermarkPreview(
         Graphics graphics)
@@ -699,8 +690,6 @@ public class ImageEditorCanvas : Control
             return;
         }
 
-        // Watermark size računa se prema crop području,
-        // isto kao kod finalnog exporta.
         float widthScale =
             (_cropRectangle.Width
              * MaxWatermarkWidthPercentage)
@@ -711,21 +700,23 @@ public class ImageEditorCanvas : Control
              * MaxWatermarkHeightPercentage)
             / _watermarkImage.Height;
 
-        float scale =
+        float baseScale =
             Math.Min(
                 widthScale,
                 heightScale);
 
+        float finalScale =
+            baseScale
+            * _watermarkScale;
+
         float watermarkWidth =
             _watermarkImage.Width
-            * scale;
+            * finalScale;
 
         float watermarkHeight =
             _watermarkImage.Height
-            * scale;
+            * finalScale;
 
-        // Watermark rectangle u koordinatama
-        // ORIGINALNE slike.
         var sourceRectangle =
             new RectangleF(
                 _watermarkCenter.Value.X
@@ -737,10 +728,19 @@ public class ImageEditorCanvas : Control
                 watermarkWidth,
                 watermarkHeight);
 
-        // Pretvaranje u screen coordinates.
         RectangleF destination =
             ImageRectangleToClient(
                 sourceRectangle);
+
+        Rectangle destinationRectangle =
+            Rectangle.Round(
+                destination);
+
+        if (destinationRectangle.Width <= 0
+            || destinationRectangle.Height <= 0)
+        {
+            return;
+        }
 
         using var attributes =
             new ImageAttributes();
@@ -762,23 +762,18 @@ public class ImageEditorCanvas : Control
 
         graphics.DrawImage(
             _watermarkImage,
-
-            Rectangle.Round(
-                destination),
-
+            destinationRectangle,
             0,
             0,
-
             _watermarkImage.Width,
             _watermarkImage.Height,
-
             GraphicsUnit.Pixel,
             attributes);
     }
 
-    // ------------------------------------------------------------
-    // COORDINATE CONVERSION
-    // ------------------------------------------------------------
+    // ============================================================
+    // KOORDINATE
+    // ============================================================
 
     private PointF ClientToImage(
         Point point)
@@ -796,12 +791,10 @@ public class ImageEditorCanvas : Control
     {
         return new RectangleF(
             _pan.X
-            + rectangle.X
-              * _zoom,
+            + rectangle.X * _zoom,
 
             _pan.Y
-            + rectangle.Y
-              * _zoom,
+            + rectangle.Y * _zoom,
 
             rectangle.Width
             * _zoom,
@@ -815,12 +808,10 @@ public class ImageEditorCanvas : Control
     {
         return new RectangleF(
             _pan.X
-            + rectangle.X
-              * _zoom,
+            + rectangle.X * _zoom,
 
             _pan.Y
-            + rectangle.Y
-              * _zoom,
+            + rectangle.Y * _zoom,
 
             rectangle.Width
             * _zoom,
@@ -829,9 +820,9 @@ public class ImageEditorCanvas : Control
             * _zoom);
     }
 
-    // ------------------------------------------------------------
+    // ============================================================
     // HELPERS
-    // ------------------------------------------------------------
+    // ============================================================
 
     private static bool Contains(
         Rectangle rectangle,

@@ -294,15 +294,11 @@ public class MainForm : Form
     // ============================================================
 
     private void OpenEditorButton_Click(
-        object? sender,
-        EventArgs e)
+    object? sender,
+    EventArgs e)
     {
         using var editor =
-            new EditorForm
-            {
-                WindowState =
-                    FormWindowState.Maximized
-            };
+            new EditorForm();
 
         editor.ShowDialog(this);
     }

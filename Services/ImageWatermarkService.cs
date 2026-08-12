@@ -4,8 +4,9 @@ namespace WatermarkApp.Services;
 
 public class ImageWatermarkService
 {
-    private const float MaxWatermarkWidthPercentage = 0.30f;
-    private const float MaxWatermarkHeightPercentage = 0.20f;
+    private const float MaxWatermarkWidthPercentage = 0.15f;
+    private const float MaxWatermarkHeightPercentage = 0.10f;
+    private const long JpegQuality = 80L;
     public void ApplyWatermark(
         string inputPath,
         string outputPath,
@@ -135,19 +136,19 @@ public class ImageWatermarkService
     }
 
     private static void SaveImage(
-        Image image,
-        string outputPath)
+    Image image,
+    string outputPath)
     {
-        string extension = Path
-            .GetExtension(outputPath)
-            .ToLowerInvariant();
+        string extension =
+            Path.GetExtension(outputPath)
+                .ToLowerInvariant();
 
         if (extension is ".jpg" or ".jpeg")
         {
             SaveJpeg(
                 image,
                 outputPath,
-                100L);
+                JpegQuality);
 
             return;
         }
