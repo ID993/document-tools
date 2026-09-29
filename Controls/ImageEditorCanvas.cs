@@ -1,43 +1,61 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using WatermarkApp.Services;
 
 namespace WatermarkApp.Controls;
 
 public class ImageEditorCanvas : Control
 {
+    private const int BaseTilePixels = 512;
+    private const int MaxCacheTiles = 96;
+    private const int MaxQueuedTiles = 12;
     private const float MaxWatermarkWidthPercentage = 0.30f;
     private const float MaxWatermarkHeightPercentage = 0.20f;
 
-    private Image? _previewImage;
+    private IRasterImageSource? _source;
 
-    private Size _sourceImageSize;
+    private readonly Dictionary<TileKey, TileCacheItem>
+        _tileCache = new();
+
+    private readonly HashSet<TileKey>
+        _loadingTiles = new();
+
+    private readonly SemaphoreSlim
+        _tileSemaphore = new(2);
+
+    private CancellationTokenSource
+        _tileCancellation = new();
+
+    private int _sourceVersion;
+    private long _cacheTick;
+    private string? _lastRenderError;
 
     private Image? _watermarkImage;
 
     private Rectangle _cropRectangle;
 
     private float _zoom = 1f;
-
     private PointF _pan;
 
-    private bool _draggingCrop;
-    private bool _panning;
+    private bool _freeCropEnabled;
+    private bool _forceNewFreeCrop;
+
+    private CanvasInteraction _interaction =
+        CanvasInteraction.None;
 
     private Point _lastMousePosition;
-
-    private PointF _cropDragOffset;
+    private PointF _interactionStartImagePoint;
+    private Rectangle _interactionStartCrop;
+    private bool _cropChangedDuringInteraction;
 
     private bool _watermarkPlacementMode;
-
     private PointF? _watermarkCenter;
-
     private float _watermarkOpacity = 0.15f;
-
-    // 100% = 1.0
     private float _watermarkScale = 1f;
 
     public event EventHandler? CropChanged;
+    public event EventHandler? CropCommitted;
     public event EventHandler? WatermarkChanged;
 
     public Rectangle CropRectangle =>
@@ -47,58 +65,210 @@ public class ImageEditorCanvas : Control
         _watermarkCenter;
 
     public bool HasImage =>
-        _previewImage is not null;
+        _source is not null;
 
     public ImageEditorCanvas()
     {
         DoubleBuffered = true;
+        ResizeRedraw = true;
+        TabStop = true;
 
         BackColor =
             Color.FromArgb(
-                45,
-                45,
-                48);
+                40,
+                40,
+                43);
 
         SetStyle(
-            ControlStyles.ResizeRedraw,
+            ControlStyles.AllPaintingInWmPaint
+            | ControlStyles.OptimizedDoubleBuffer
+            | ControlStyles.UserPaint,
             true);
-
-        TabStop = true;
     }
 
     // ============================================================
-    // IMAGE
+    // SOURCE / TILE CACHE
     // ============================================================
 
-    public void SetImage(
-        Image previewImage,
-        Size sourceImageSize)
+    public void SetSource(
+        IRasterImageSource source)
     {
-        _previewImage =
-            previewImage;
+        CancelTileLoads();
+        ClearTileCache();
 
-        _sourceImageSize =
-            sourceImageSize;
+        _source = source;
+        _sourceVersion++;
+        _lastRenderError = null;
 
         _cropRectangle =
             new Rectangle(
                 0,
                 0,
-                sourceImageSize.Width,
-                sourceImageSize.Height);
+                source.Width,
+                source.Height);
 
-        _watermarkCenter =
-            null;
-
-        _watermarkPlacementMode =
-            false;
-
-        Cursor =
-            Cursors.Default;
+        _watermarkCenter = null;
+        _watermarkPlacementMode = false;
+        _interaction = CanvasInteraction.None;
+        _freeCropEnabled = false;
+        _forceNewFreeCrop = false;
 
         FitToView();
 
+        CropChanged?.Invoke(
+            this,
+            EventArgs.Empty);
+
         Invalidate();
+    }
+
+    public void ClearSource()
+    {
+        CancelTileLoads();
+        ClearTileCache();
+
+        _source = null;
+        _sourceVersion++;
+        _watermarkCenter = null;
+        _lastRenderError = null;
+
+        Invalidate();
+    }
+
+    private void CancelTileLoads()
+    {
+        _tileCancellation.Cancel();
+        _tileCancellation.Dispose();
+        _tileCancellation = new CancellationTokenSource();
+        _loadingTiles.Clear();
+    }
+
+    private void ClearTileCache()
+    {
+        foreach (TileCacheItem item
+                 in _tileCache.Values)
+        {
+            item.Bitmap.Dispose();
+        }
+
+        _tileCache.Clear();
+    }
+
+    // ============================================================
+    // CROP
+    // ============================================================
+
+    public void SetFreeCropEnabled(
+        bool enabled)
+    {
+        _freeCropEnabled = enabled;
+        _forceNewFreeCrop = false;
+        Invalidate();
+    }
+
+    public void BeginFreeCropSelection()
+    {
+        if (_source is null)
+            return;
+
+        _freeCropEnabled = true;
+        _forceNewFreeCrop = true;
+        Cursor = Cursors.Cross;
+        Focus();
+    }
+
+    public void SetCropRectangle(
+        Rectangle rectangle,
+        bool commit = false)
+    {
+        if (rectangle.Width <= 0
+            || rectangle.Height <= 0)
+        {
+            return;
+        }
+
+        _cropRectangle = rectangle;
+        ClearWatermarkIfOutsideCrop();
+
+        CropChanged?.Invoke(
+            this,
+            EventArgs.Empty);
+
+        if (commit)
+        {
+            CropCommitted?.Invoke(
+                this,
+                EventArgs.Empty);
+        }
+
+        Invalidate();
+    }
+
+    public void SetFixedCropSize(
+        Size cropSize)
+    {
+        if (_source is null)
+            return;
+
+        if (cropSize.Width <= 0
+            || cropSize.Height <= 0)
+        {
+            return;
+        }
+
+        int centerX =
+            _cropRectangle.Width > 0
+                ? _cropRectangle.Left
+                  + _cropRectangle.Width / 2
+                : _source.Width / 2;
+
+        int centerY =
+            _cropRectangle.Height > 0
+                ? _cropRectangle.Top
+                  + _cropRectangle.Height / 2
+                : _source.Height / 2;
+
+        Rectangle rectangle =
+            new(
+                centerX - cropSize.Width / 2,
+                centerY - cropSize.Height / 2,
+                cropSize.Width,
+                cropSize.Height);
+
+        SetCropRectangle(
+            rectangle,
+            false);
+    }
+
+    public void CenterCropOnImage()
+    {
+        if (_source is null)
+            return;
+
+        Rectangle rectangle =
+            new(
+                (_source.Width - _cropRectangle.Width) / 2,
+                (_source.Height - _cropRectangle.Height) / 2,
+                _cropRectangle.Width,
+                _cropRectangle.Height);
+
+        SetCropRectangle(
+            rectangle,
+            false);
+    }
+
+    public void SetFullImageCrop()
+    {
+        if (_source is null)
+            return;
+
+        SetCropRectangle(
+            new Rectangle(
+                0,
+                0,
+                _source.Width,
+                _source.Height),
+            false);
     }
 
     // ============================================================
@@ -108,9 +278,7 @@ public class ImageEditorCanvas : Control
     public void SetWatermarkImage(
         Image watermarkImage)
     {
-        _watermarkImage =
-            watermarkImage;
-
+        _watermarkImage = watermarkImage;
         Invalidate();
     }
 
@@ -140,123 +308,24 @@ public class ImageEditorCanvas : Control
 
     public void BeginWatermarkPlacement()
     {
-        if (_previewImage is null)
+        if (_source is null)
             return;
 
-        _watermarkPlacementMode =
-            true;
-
-        Cursor =
-            Cursors.Cross;
-
+        _watermarkPlacementMode = true;
+        _forceNewFreeCrop = false;
+        Cursor = Cursors.Cross;
         Focus();
-
         Invalidate();
     }
 
     public void ClearWatermark()
     {
-        _watermarkCenter =
-            null;
+        _watermarkCenter = null;
+        _watermarkPlacementMode = false;
 
-        _watermarkPlacementMode =
-            false;
-
-        Cursor =
-            Cursors.Default;
+        Cursor = Cursors.Default;
 
         WatermarkChanged?.Invoke(
-            this,
-            EventArgs.Empty);
-
-        Invalidate();
-    }
-
-    // ============================================================
-    // CROP
-    // ============================================================
-
-    public bool TrySetCropSize(
-        Size cropSize)
-    {
-        if (_previewImage is null)
-            return false;
-
-        if (cropSize.Width <= 0
-            || cropSize.Height <= 0
-            || cropSize.Width > _sourceImageSize.Width
-            || cropSize.Height > _sourceImageSize.Height)
-        {
-            return false;
-        }
-
-        int currentCenterX =
-            _cropRectangle.Width > 0
-                ? _cropRectangle.X
-                  + _cropRectangle.Width / 2
-                : _sourceImageSize.Width / 2;
-
-        int currentCenterY =
-            _cropRectangle.Height > 0
-                ? _cropRectangle.Y
-                  + _cropRectangle.Height / 2
-                : _sourceImageSize.Height / 2;
-
-        int x =
-            currentCenterX
-            - cropSize.Width / 2;
-
-        int y =
-            currentCenterY
-            - cropSize.Height / 2;
-
-        x =
-            Math.Clamp(
-                x,
-                0,
-                _sourceImageSize.Width
-                - cropSize.Width);
-
-        y =
-            Math.Clamp(
-                y,
-                0,
-                _sourceImageSize.Height
-                - cropSize.Height);
-
-        _cropRectangle =
-            new Rectangle(
-                x,
-                y,
-                cropSize.Width,
-                cropSize.Height);
-
-        ClearWatermarkIfOutsideCrop();
-
-        CropChanged?.Invoke(
-            this,
-            EventArgs.Empty);
-
-        Invalidate();
-
-        return true;
-    }
-
-    public void SetFullImageCrop()
-    {
-        if (_previewImage is null)
-            return;
-
-        _cropRectangle =
-            new Rectangle(
-                0,
-                0,
-                _sourceImageSize.Width,
-                _sourceImageSize.Height);
-
-        ClearWatermarkIfOutsideCrop();
-
-        CropChanged?.Invoke(
             this,
             EventArgs.Empty);
 
@@ -269,67 +338,70 @@ public class ImageEditorCanvas : Control
 
     public void FitToView()
     {
-        if (_previewImage is null
+        if (_source is null
             || ClientSize.Width <= 0
             || ClientSize.Height <= 0)
         {
             return;
         }
 
-        const float padding = 20f;
+        const float padding = 24f;
 
         float availableWidth =
             Math.Max(
                 1f,
-                ClientSize.Width
-                - padding * 2);
+                ClientSize.Width - padding * 2f);
 
         float availableHeight =
             Math.Max(
                 1f,
-                ClientSize.Height
-                - padding * 2);
+                ClientSize.Height - padding * 2f);
 
         float zoomX =
-            availableWidth
-            / _sourceImageSize.Width;
+            availableWidth / _source.Width;
 
         float zoomY =
-            availableHeight
-            / _sourceImageSize.Height;
-
-        _zoom =
-            Math.Min(
-                zoomX,
-                zoomY);
+            availableHeight / _source.Height;
 
         _zoom =
             Math.Clamp(
-                _zoom,
-                0.001f,
-                20f);
+                Math.Min(zoomX, zoomY),
+                0.0001f,
+                32f);
 
-        float displayedWidth =
-            _sourceImageSize.Width
-            * _zoom;
-
-        float displayedHeight =
-            _sourceImageSize.Height
-            * _zoom;
-
-        _pan =
-            new PointF(
-                (ClientSize.Width
-                 - displayedWidth) / 2f,
-
-                (ClientSize.Height
-                 - displayedHeight) / 2f);
-
+        CenterImageInClient();
         Invalidate();
     }
 
+    public void SetZoom100()
+    {
+        if (_source is null)
+            return;
+
+        _zoom = 1f;
+        CenterImageInClient();
+        Invalidate();
+    }
+
+    private void CenterImageInClient()
+    {
+        if (_source is null)
+            return;
+
+        float displayedWidth =
+            _source.Width * _zoom;
+
+        float displayedHeight =
+            _source.Height * _zoom;
+
+        _pan =
+            new PointF(
+                (ClientSize.Width - displayedWidth) / 2f,
+                (ClientSize.Height - displayedHeight) / 2f);
+    }
+
     // ============================================================
-    // DRAW
+    // PAINT
     // ============================================================
 
     protected override void OnPaint(
@@ -337,68 +409,507 @@ public class ImageEditorCanvas : Control
     {
         base.OnPaint(e);
 
-        Graphics graphics =
-            e.Graphics;
-
-        if (_previewImage is null)
+        if (_source is null)
         {
-            using var brush =
-                new SolidBrush(
-                    Color.LightGray);
-
-            using var font =
-                new Font(
-                    Font.FontFamily,
-                    12f);
-
-            const string message =
-                "Povuci JPG/TIFF kartu ovdje ili klikni \"Otvori kartu\".";
-
-            SizeF size =
-                graphics.MeasureString(
-                    message,
-                    font);
-
-            graphics.DrawString(
-                message,
-                font,
-                brush,
-
-                (ClientSize.Width
-                 - size.Width) / 2f,
-
-                (ClientSize.Height
-                 - size.Height) / 2f);
-
+            DrawEmptyState(e.Graphics);
             return;
         }
 
-        // Brzi preview.
-        // Finalni export koristi original.
-        graphics.InterpolationMode =
-            InterpolationMode.Bilinear;
-
-        graphics.PixelOffsetMode =
-            PixelOffsetMode.HighSpeed;
+        Graphics graphics = e.Graphics;
 
         graphics.CompositingQuality =
             CompositingQuality.HighSpeed;
 
-        var imageRectangle =
-            new RectangleF(
-                _pan.X,
-                _pan.Y,
+        graphics.InterpolationMode =
+            InterpolationMode.HighQualityBilinear;
 
-                _sourceImageSize.Width
-                * _zoom,
+        DrawTiles(graphics);
+        DrawImageBoundary(graphics);
+        DrawWhiteCropPadding(graphics);
+        DrawCrop(graphics);
+        DrawWatermarkPreview(graphics);
 
-                _sourceImageSize.Height
-                * _zoom);
+        if (_watermarkPlacementMode)
+        {
+            DrawOverlayMessage(
+                graphics,
+                "Klikni unutar izreza za poziciju vodenog žiga.");
+        }
+        else if (_forceNewFreeCrop)
+        {
+            DrawOverlayMessage(
+                graphics,
+                "Povuci mišem za novi slobodni izrez.");
+        }
 
-        graphics.DrawImage(
-            _previewImage,
-            imageRectangle);
+        if (!string.IsNullOrWhiteSpace(
+            _lastRenderError))
+        {
+            DrawErrorMessage(
+                graphics,
+                _lastRenderError);
+        }
+    }
 
+    private void DrawEmptyState(
+        Graphics graphics)
+    {
+        const string message =
+            "Otvori PDF, TIFF, JPG, PNG, BMP, GIF ili WebP datoteku / folder.";
+
+        using var brush =
+            new SolidBrush(
+                Color.LightGray);
+
+        using var font =
+            new Font(
+                Font.FontFamily,
+                12f);
+
+        SizeF size =
+            graphics.MeasureString(
+                message,
+                font);
+
+        graphics.DrawString(
+            message,
+            font,
+            brush,
+            (ClientSize.Width - size.Width) / 2f,
+            (ClientSize.Height - size.Height) / 2f);
+    }
+
+    private void DrawTiles(
+        Graphics graphics)
+    {
+        if (_source is null)
+            return;
+
+        RectangleF visibleSource =
+            GetVisibleSourceRectangle();
+
+        RectangleF imageBounds =
+            new(
+                0,
+                0,
+                _source.Width,
+                _source.Height);
+
+        RectangleF visibleImage =
+            RectangleF.Intersect(
+                visibleSource,
+                imageBounds);
+
+        if (visibleImage.Width <= 0
+            || visibleImage.Height <= 0)
+        {
+            return;
+        }
+
+        int level =
+            GetLevelScale();
+
+        int sourceTileSize =
+            BaseTilePixels * level;
+
+        int firstTileX =
+            Math.Max(
+                0,
+                (int)Math.Floor(
+                    visibleImage.Left
+                    / sourceTileSize));
+
+        int firstTileY =
+            Math.Max(
+                0,
+                (int)Math.Floor(
+                    visibleImage.Top
+                    / sourceTileSize));
+
+        int lastTileX =
+            Math.Min(
+                (_source.Width - 1) / sourceTileSize,
+                (int)Math.Floor(
+                    (visibleImage.Right - 0.001f)
+                    / sourceTileSize));
+
+        int lastTileY =
+            Math.Min(
+                (_source.Height - 1) / sourceTileSize,
+                (int)Math.Floor(
+                    (visibleImage.Bottom - 0.001f)
+                    / sourceTileSize));
+
+        float visibleCenterX =
+            visibleImage.Left
+            + visibleImage.Width / 2f;
+
+        float visibleCenterY =
+            visibleImage.Top
+            + visibleImage.Height / 2f;
+
+        var requestedTiles =
+            new List<TileRequest>();
+
+        for (int tileY = firstTileY;
+             tileY <= lastTileY;
+             tileY++)
+        {
+            for (int tileX = firstTileX;
+                 tileX <= lastTileX;
+                 tileX++)
+            {
+                int sourceX =
+                    tileX * sourceTileSize;
+
+                int sourceY =
+                    tileY * sourceTileSize;
+
+                Rectangle sourceRectangle =
+                    new(
+                        sourceX,
+                        sourceY,
+                        Math.Min(
+                            sourceTileSize,
+                            _source.Width - sourceX),
+                        Math.Min(
+                            sourceTileSize,
+                            _source.Height - sourceY));
+
+                TileKey key =
+                    new(
+                        level,
+                        tileX,
+                        tileY);
+
+                if (_tileCache.TryGetValue(
+                    key,
+                    out TileCacheItem? cached))
+                {
+                    cached.LastUsed =
+                        ++_cacheTick;
+
+                    RectangleF destination =
+                        ImageRectangleToClient(
+                            sourceRectangle);
+
+                    graphics.DrawImage(
+                        cached.Bitmap,
+                        destination);
+
+                    continue;
+                }
+
+                float centerX =
+                    sourceRectangle.Left
+                    + sourceRectangle.Width / 2f;
+
+                float centerY =
+                    sourceRectangle.Top
+                    + sourceRectangle.Height / 2f;
+
+                double distance =
+                    Math.Pow(
+                        centerX - visibleCenterX,
+                        2)
+                    +
+                    Math.Pow(
+                        centerY - visibleCenterY,
+                        2);
+
+                requestedTiles.Add(
+                    new TileRequest(
+                        key,
+                        sourceRectangle,
+                        distance));
+            }
+        }
+
+        if (_loadingTiles.Count >= MaxQueuedTiles)
+            return;
+
+        foreach (TileRequest request
+                 in requestedTiles
+                     .OrderBy(item =>
+                         item.DistanceFromCenter))
+        {
+            if (_loadingTiles.Count >= MaxQueuedTiles)
+                break;
+
+            ScheduleTileLoad(request);
+        }
+    }
+
+    private void ScheduleTileLoad(
+        TileRequest request)
+    {
+        if (_source is null)
+            return;
+
+        if (_tileCache.ContainsKey(request.Key)
+            || _loadingTiles.Contains(request.Key))
+        {
+            return;
+        }
+
+        _loadingTiles.Add(request.Key);
+
+        IRasterImageSource source = _source;
+        int version = _sourceVersion;
+        CancellationToken token =
+            _tileCancellation.Token;
+
+        int level =
+            request.Key.Level;
+
+        Size outputSize =
+            new(
+                Math.Max(
+                    1,
+                    (int)Math.Ceiling(
+                        request.SourceRectangle.Width
+                        / (double)level)),
+                Math.Max(
+                    1,
+                    (int)Math.Ceiling(
+                        request.SourceRectangle.Height
+                        / (double)level)));
+
+        _ = Task.Run(
+            async () =>
+            {
+                Bitmap? bitmap = null;
+                Exception? error = null;
+
+                try
+                {
+                    await _tileSemaphore
+                        .WaitAsync(token)
+                        .ConfigureAwait(false);
+
+                    try
+                    {
+                        token.ThrowIfCancellationRequested();
+
+                        bitmap =
+                            source.RenderRegion(
+                                request.SourceRectangle,
+                                outputSize,
+                                token);
+                    }
+                    finally
+                    {
+                        _tileSemaphore.Release();
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    error = ex;
+                }
+
+                if (IsDisposed
+                    || !IsHandleCreated)
+                {
+                    bitmap?.Dispose();
+                    return;
+                }
+
+                try
+                {
+                    BeginInvoke(
+                        (Action)(() =>
+                        {
+                            _loadingTiles.Remove(
+                                request.Key);
+
+                            if (version != _sourceVersion
+                                || token.IsCancellationRequested)
+                            {
+                                bitmap?.Dispose();
+                                return;
+                            }
+
+                            if (error is not null)
+                            {
+                                _lastRenderError =
+                                    error.Message;
+
+                                bitmap?.Dispose();
+                                Invalidate();
+                                return;
+                            }
+
+                            if (bitmap is not null)
+                            {
+                                _lastRenderError = null;
+
+                                _tileCache[
+                                    request.Key] =
+                                    new TileCacheItem(
+                                        bitmap,
+                                        ++_cacheTick);
+
+                                PruneTileCache();
+                            }
+
+                            Invalidate();
+                        }));
+                }
+                catch (InvalidOperationException)
+                {
+                    bitmap?.Dispose();
+                }
+            },
+            token);
+    }
+
+    private void PruneTileCache()
+    {
+        if (_tileCache.Count <= MaxCacheTiles)
+            return;
+
+        int removeCount =
+            _tileCache.Count - MaxCacheTiles;
+
+        foreach (TileKey key
+                 in _tileCache
+                     .OrderBy(pair =>
+                         pair.Value.LastUsed)
+                     .Take(removeCount)
+                     .Select(pair => pair.Key)
+                     .ToList())
+        {
+            _tileCache[key].Bitmap.Dispose();
+            _tileCache.Remove(key);
+        }
+    }
+
+    private int GetLevelScale()
+    {
+        double sourcePixelsPerScreenPixel =
+            1.0 / Math.Max(_zoom, 0.0001f);
+
+        int level = 1;
+
+        while (level < 64
+               && level * 2
+               <= sourcePixelsPerScreenPixel)
+        {
+            level *= 2;
+        }
+
+        return level;
+    }
+
+    private RectangleF GetVisibleSourceRectangle()
+    {
+        PointF topLeft =
+            ClientToImage(
+                Point.Empty);
+
+        PointF bottomRight =
+            ClientToImage(
+                new Point(
+                    ClientSize.Width,
+                    ClientSize.Height));
+
+        float left =
+            Math.Min(
+                topLeft.X,
+                bottomRight.X);
+
+        float top =
+            Math.Min(
+                topLeft.Y,
+                bottomRight.Y);
+
+        float right =
+            Math.Max(
+                topLeft.X,
+                bottomRight.X);
+
+        float bottom =
+            Math.Max(
+                topLeft.Y,
+                bottomRight.Y);
+
+        return RectangleF.FromLTRB(
+            left,
+            top,
+            right,
+            bottom);
+    }
+
+    private void DrawImageBoundary(
+        Graphics graphics)
+    {
+        if (_source is null)
+            return;
+
+        RectangleF imageRectangle =
+            ImageRectangleToClient(
+                new Rectangle(
+                    0,
+                    0,
+                    _source.Width,
+                    _source.Height));
+
+        using var pen =
+            new Pen(
+                Color.FromArgb(
+                    150,
+                    180,
+                    180,
+                    180),
+                1f);
+
+        graphics.DrawRectangle(
+            pen,
+            imageRectangle.X,
+            imageRectangle.Y,
+            imageRectangle.Width,
+            imageRectangle.Height);
+    }
+
+    private void DrawWhiteCropPadding(
+        Graphics graphics)
+    {
+        if (_source is null)
+            return;
+
+        RectangleF cropClient =
+            ImageRectangleToClient(
+                _cropRectangle);
+
+        RectangleF sourceClient =
+            ImageRectangleToClient(
+                new Rectangle(
+                    0,
+                    0,
+                    _source.Width,
+                    _source.Height));
+
+        using var outsideRegion =
+            new Region(cropClient);
+
+        outsideRegion.Exclude(
+            sourceClient);
+
+        using var brush =
+            new SolidBrush(
+                Color.White);
+
+        graphics.FillRegion(
+            brush,
+            outsideRegion);
+    }
+
+    private void DrawCrop(
+        Graphics graphics)
+    {
         RectangleF cropClient =
             ImageRectangleToClient(
                 _cropRectangle);
@@ -414,28 +925,251 @@ public class ImageEditorCanvas : Control
 
         graphics.DrawRectangle(
             cropPen,
-
             cropClient.X,
             cropClient.Y,
             cropClient.Width,
             cropClient.Height);
 
-        DrawWatermarkPreview(
-            graphics);
-
-        if (_watermarkPlacementMode)
+        if (_freeCropEnabled)
         {
-            using var brush =
+            DrawResizeHandles(
+                graphics,
+                cropClient);
+        }
+    }
+
+    private static void DrawOverlayMessage(
+        Graphics graphics,
+        string message)
+    {
+        using var background =
+            new SolidBrush(
+                Color.FromArgb(
+                    180,
+                    0,
+                    0,
+                    0));
+
+        using var textBrush =
+            new SolidBrush(
+                Color.White);
+
+        Rectangle rectangle =
+            new(
+                12,
+                12,
+                430,
+                34);
+
+        graphics.FillRectangle(
+            background,
+            rectangle);
+
+        using var font =
+            CreateUiFont();
+
+        graphics.DrawString(
+            message,
+            font,
+            textBrush,
+            20,
+            20);
+    }
+
+    private static void DrawErrorMessage(
+        Graphics graphics,
+        string message)
+    {
+        using var background =
+            new SolidBrush(
+                Color.FromArgb(
+                    210,
+                    80,
+                    0,
+                    0));
+
+        using var textBrush =
+            new SolidBrush(
+                Color.White);
+
+        Rectangle rectangle =
+            new(
+                12,
+                54,
+                650,
+                52);
+
+        graphics.FillRectangle(
+            background,
+            rectangle);
+
+        using var font =
+            CreateUiFont();
+
+        graphics.DrawString(
+            $"Greška prikaza: {message}",
+            font,
+            textBrush,
+            new RectangleF(
+                20,
+                62,
+                630,
+                40));
+    }
+
+    private static Font CreateUiFont()
+    {
+        Font? systemFont =
+            SystemFonts.MessageBoxFont
+            ?? SystemFonts.DefaultFont;
+
+        return systemFont is not null
+            ? (Font)systemFont.Clone()
+            : new Font(
+                FontFamily.GenericSansSerif,
+                9f,
+                FontStyle.Regular,
+                GraphicsUnit.Point);
+    }
+
+    // ============================================================
+    // FREE CROP HANDLES
+    // ============================================================
+
+    private static void DrawResizeHandles(
+        Graphics graphics,
+        RectangleF cropClient)
+    {
+        foreach (RectangleF handle
+                 in GetHandleRectangles(
+                     cropClient)
+                     .Select(pair =>
+                         pair.Rectangle))
+        {
+            using var fill =
                 new SolidBrush(
                     Color.White);
 
-            graphics.DrawString(
-                "Klikni unutar izreza za poziciju vodenog žiga.",
-                Font,
-                brush,
-                15,
-                15);
+            using var border =
+                new Pen(
+                    Color.LimeGreen,
+                    1.5f);
+
+            graphics.FillRectangle(
+                fill,
+                handle);
+
+            graphics.DrawRectangle(
+                border,
+                handle.X,
+                handle.Y,
+                handle.Width,
+                handle.Height);
         }
+    }
+
+    private static IEnumerable<HandleRectangle>
+        GetHandleRectangles(
+            RectangleF rectangle)
+    {
+        const float size = 10f;
+        float half = size / 2f;
+
+        float centerX =
+            rectangle.Left
+            + rectangle.Width / 2f;
+
+        float centerY =
+            rectangle.Top
+            + rectangle.Height / 2f;
+
+        yield return new HandleRectangle(
+            CanvasInteraction.ResizeTopLeft,
+            new RectangleF(
+                rectangle.Left - half,
+                rectangle.Top - half,
+                size,
+                size));
+
+        yield return new HandleRectangle(
+            CanvasInteraction.ResizeTop,
+            new RectangleF(
+                centerX - half,
+                rectangle.Top - half,
+                size,
+                size));
+
+        yield return new HandleRectangle(
+            CanvasInteraction.ResizeTopRight,
+            new RectangleF(
+                rectangle.Right - half,
+                rectangle.Top - half,
+                size,
+                size));
+
+        yield return new HandleRectangle(
+            CanvasInteraction.ResizeRight,
+            new RectangleF(
+                rectangle.Right - half,
+                centerY - half,
+                size,
+                size));
+
+        yield return new HandleRectangle(
+            CanvasInteraction.ResizeBottomRight,
+            new RectangleF(
+                rectangle.Right - half,
+                rectangle.Bottom - half,
+                size,
+                size));
+
+        yield return new HandleRectangle(
+            CanvasInteraction.ResizeBottom,
+            new RectangleF(
+                centerX - half,
+                rectangle.Bottom - half,
+                size,
+                size));
+
+        yield return new HandleRectangle(
+            CanvasInteraction.ResizeBottomLeft,
+            new RectangleF(
+                rectangle.Left - half,
+                rectangle.Bottom - half,
+                size,
+                size));
+
+        yield return new HandleRectangle(
+            CanvasInteraction.ResizeLeft,
+            new RectangleF(
+                rectangle.Left - half,
+                centerY - half,
+                size,
+                size));
+    }
+
+    private CanvasInteraction HitTestHandle(
+        Point clientPoint)
+    {
+        if (!_freeCropEnabled)
+            return CanvasInteraction.None;
+
+        RectangleF cropClient =
+            ImageRectangleToClient(
+                _cropRectangle);
+
+        foreach (HandleRectangle handle
+                 in GetHandleRectangles(
+                     cropClient))
+        {
+            if (handle.Rectangle.Contains(
+                clientPoint))
+            {
+                return handle.Interaction;
+            }
+        }
+
+        return CanvasInteraction.None;
     }
 
     // ============================================================
@@ -446,7 +1180,6 @@ public class ImageEditorCanvas : Control
         EventArgs e)
     {
         base.OnMouseEnter(e);
-
         Focus();
     }
 
@@ -457,16 +1190,12 @@ public class ImageEditorCanvas : Control
 
         Focus();
 
-        if (_previewImage is null)
+        if (_source is null)
             return;
 
         PointF imagePoint =
             ClientToImage(
                 e.Location);
-
-        // --------------------------------------------------------
-        // POSTAVLJANJE WATERMARKA
-        // --------------------------------------------------------
 
         if (e.Button == MouseButtons.Left
             && _watermarkPlacementMode)
@@ -475,14 +1204,9 @@ public class ImageEditorCanvas : Control
                 _cropRectangle,
                 imagePoint))
             {
-                _watermarkCenter =
-                    imagePoint;
-
-                _watermarkPlacementMode =
-                    false;
-
-                Cursor =
-                    Cursors.Default;
+                _watermarkCenter = imagePoint;
+                _watermarkPlacementMode = false;
+                Cursor = Cursors.Default;
 
                 WatermarkChanged?.Invoke(
                     this,
@@ -494,55 +1218,67 @@ public class ImageEditorCanvas : Control
             return;
         }
 
-        // --------------------------------------------------------
-        // POMICANJE IZREZA
-        // --------------------------------------------------------
-
-        if (e.Button == MouseButtons.Left
-            && Contains(
-                _cropRectangle,
-                imagePoint))
-        {
-            bool fullImageCrop =
-                _cropRectangle.X == 0
-                && _cropRectangle.Y == 0
-                && _cropRectangle.Width
-                    == _sourceImageSize.Width
-                && _cropRectangle.Height
-                    == _sourceImageSize.Height;
-
-            if (!fullImageCrop)
-            {
-                _draggingCrop =
-                    true;
-
-                _cropDragOffset =
-                    new PointF(
-                        imagePoint.X
-                        - _cropRectangle.X,
-
-                        imagePoint.Y
-                        - _cropRectangle.Y);
-            }
-
-            return;
-        }
-
-        // --------------------------------------------------------
-        // PAN
-        // --------------------------------------------------------
-
         if (e.Button == MouseButtons.Right
             || e.Button == MouseButtons.Middle)
         {
-            _panning =
-                true;
+            _interaction = CanvasInteraction.Pan;
+            _lastMousePosition = e.Location;
+            Cursor = Cursors.Hand;
+            return;
+        }
 
-            _lastMousePosition =
-                e.Location;
+        if (e.Button != MouseButtons.Left)
+            return;
 
-            Cursor =
-                Cursors.Hand;
+        _interactionStartImagePoint =
+            imagePoint;
+
+        _interactionStartCrop =
+            _cropRectangle;
+
+        _cropChangedDuringInteraction = false;
+
+        if (_freeCropEnabled)
+        {
+            CanvasInteraction handle =
+                HitTestHandle(
+                    e.Location);
+
+            if (handle != CanvasInteraction.None)
+            {
+                _interaction = handle;
+                return;
+            }
+
+            if (_forceNewFreeCrop
+                || !Contains(
+                    _cropRectangle,
+                    imagePoint))
+            {
+                _forceNewFreeCrop = false;
+                _interaction =
+                    CanvasInteraction.CreateFreeCrop;
+
+                _cropRectangle =
+                    new Rectangle(
+                        (int)Math.Round(imagePoint.X),
+                        (int)Math.Round(imagePoint.Y),
+                        1,
+                        1);
+
+                Cursor = Cursors.Cross;
+
+                RaiseCropChanged();
+                return;
+            }
+        }
+
+        if (Contains(
+            _cropRectangle,
+            imagePoint))
+        {
+            _interaction =
+                CanvasInteraction.MoveCrop;
         }
     }
 
@@ -551,76 +1287,79 @@ public class ImageEditorCanvas : Control
     {
         base.OnMouseMove(e);
 
-        if (_previewImage is null)
+        if (_source is null)
             return;
 
-        if (_draggingCrop)
-        {
-            PointF imagePoint =
-                ClientToImage(
-                    e.Location);
-
-            int newX =
-                (int)Math.Round(
-                    imagePoint.X
-                    - _cropDragOffset.X);
-
-            int newY =
-                (int)Math.Round(
-                    imagePoint.Y
-                    - _cropDragOffset.Y);
-
-            newX =
-                Math.Clamp(
-                    newX,
-                    0,
-                    _sourceImageSize.Width
-                    - _cropRectangle.Width);
-
-            newY =
-                Math.Clamp(
-                    newY,
-                    0,
-                    _sourceImageSize.Height
-                    - _cropRectangle.Height);
-
-            _cropRectangle =
-                new Rectangle(
-                    newX,
-                    newY,
-                    _cropRectangle.Width,
-                    _cropRectangle.Height);
-
-            ClearWatermarkIfOutsideCrop();
-
-            CropChanged?.Invoke(
-                this,
-                EventArgs.Empty);
-
-            Invalidate();
-
-            return;
-        }
-
-        if (_panning)
+        if (_interaction == CanvasInteraction.Pan)
         {
             int deltaX =
-                e.X
-                - _lastMousePosition.X;
+                e.X - _lastMousePosition.X;
 
             int deltaY =
-                e.Y
-                - _lastMousePosition.Y;
+                e.Y - _lastMousePosition.Y;
 
             _pan =
                 new PointF(
                     _pan.X + deltaX,
                     _pan.Y + deltaY);
 
-            _lastMousePosition =
-                e.Location;
-
+            _lastMousePosition = e.Location;
             Invalidate();
+            return;
+        }
+
+        if (_interaction == CanvasInteraction.None)
+        {
+            UpdateHoverCursor(e.Location);
+            return;
+        }
+
+        PointF current =
+            ClientToImage(
+                e.Location);
+
+        Rectangle next =
+            _interaction switch
+            {
+                CanvasInteraction.MoveCrop =>
+                    MoveCrop(
+                        _interactionStartCrop,
+                        _interactionStartImagePoint,
+                        current),
+
+                CanvasInteraction.CreateFreeCrop =>
+                    NormalizeRectangle(
+                        _interactionStartImagePoint,
+                        current),
+
+                CanvasInteraction.ResizeLeft
+                or CanvasInteraction.ResizeRight
+                or CanvasInteraction.ResizeTop
+                or CanvasInteraction.ResizeBottom
+                or CanvasInteraction.ResizeTopLeft
+                or CanvasInteraction.ResizeTopRight
+                or CanvasInteraction.ResizeBottomLeft
+                or CanvasInteraction.ResizeBottomRight =>
+                    ResizeCrop(
+                        _interactionStartCrop,
+                        current,
+                        _interaction),
+
+                _ => _cropRectangle
+            };
+
+        if (next.Width <= 0
+            || next.Height <= 0)
+        {
+            return;
+        }
+
+        if (next != _cropRectangle)
+        {
+            _cropRectangle = next;
+            _cropChangedDuringInteraction = true;
+            ClearWatermarkIfOutsideCrop();
+            RaiseCropChanged();
         }
     }
 
@@ -629,16 +1368,36 @@ public class ImageEditorCanvas : Control
     {
         base.OnMouseUp(e);
 
-        _draggingCrop =
-            false;
+        bool cropInteraction =
+            _interaction is
+                CanvasInteraction.MoveCrop
+                or CanvasInteraction.CreateFreeCrop
+                or CanvasInteraction.ResizeLeft
+                or CanvasInteraction.ResizeRight
+                or CanvasInteraction.ResizeTop
+                or CanvasInteraction.ResizeBottom
+                or CanvasInteraction.ResizeTopLeft
+                or CanvasInteraction.ResizeTopRight
+                or CanvasInteraction.ResizeBottomLeft
+                or CanvasInteraction.ResizeBottomRight;
 
-        _panning =
-            false;
+        _interaction = CanvasInteraction.None;
 
         Cursor =
             _watermarkPlacementMode
+            || _forceNewFreeCrop
                 ? Cursors.Cross
                 : Cursors.Default;
+
+        if (cropInteraction
+            && _cropChangedDuringInteraction)
+        {
+            CropCommitted?.Invoke(
+                this,
+                EventArgs.Empty);
+        }
+
+        _cropChangedDuringInteraction = false;
     }
 
     protected override void OnMouseWheel(
@@ -646,7 +1405,7 @@ public class ImageEditorCanvas : Control
     {
         base.OnMouseWheel(e);
 
-        if (_previewImage is null)
+        if (_source is null)
             return;
 
         PointF imagePointBeforeZoom =
@@ -655,24 +1414,202 @@ public class ImageEditorCanvas : Control
 
         float factor =
             e.Delta > 0
-                ? 1.15f
-                : 1f / 1.15f;
+                ? 1.20f
+                : 1f / 1.20f;
 
         _zoom =
             Math.Clamp(
                 _zoom * factor,
-                0.001f,
-                20f);
+                0.0001f,
+                32f);
 
         _pan =
             new PointF(
                 e.X
                 - imagePointBeforeZoom.X
                   * _zoom,
-
                 e.Y
                 - imagePointBeforeZoom.Y
                   * _zoom);
+
+        Invalidate();
+    }
+
+    private void UpdateHoverCursor(
+        Point location)
+    {
+        if (_watermarkPlacementMode
+            || _forceNewFreeCrop)
+        {
+            Cursor = Cursors.Cross;
+            return;
+        }
+
+        CanvasInteraction handle =
+            HitTestHandle(location);
+
+        Cursor =
+            handle switch
+            {
+                CanvasInteraction.ResizeLeft
+                or CanvasInteraction.ResizeRight =>
+                    Cursors.SizeWE,
+
+                CanvasInteraction.ResizeTop
+                or CanvasInteraction.ResizeBottom =>
+                    Cursors.SizeNS,
+
+                CanvasInteraction.ResizeTopLeft
+                or CanvasInteraction.ResizeBottomRight =>
+                    Cursors.SizeNWSE,
+
+                CanvasInteraction.ResizeTopRight
+                or CanvasInteraction.ResizeBottomLeft =>
+                    Cursors.SizeNESW,
+
+                _ => Cursors.Default
+            };
+    }
+
+    private Rectangle MoveCrop(
+        Rectangle original,
+        PointF start,
+        PointF current)
+    {
+        int deltaX =
+            (int)Math.Round(
+                current.X - start.X);
+
+        int deltaY =
+            (int)Math.Round(
+                current.Y - start.Y);
+
+        return new Rectangle(
+            original.X + deltaX,
+            original.Y + deltaY,
+            original.Width,
+            original.Height);
+    }
+
+    private Rectangle ResizeCrop(
+        Rectangle original,
+        PointF current,
+        CanvasInteraction interaction)
+    {
+        int left = original.Left;
+        int top = original.Top;
+        int right = original.Right;
+        int bottom = original.Bottom;
+
+        int currentX =
+            (int)Math.Round(current.X);
+
+        int currentY =
+            (int)Math.Round(current.Y);
+
+        int minimum =
+            Math.Max(
+                1,
+                (int)Math.Ceiling(
+                    8f / Math.Max(_zoom, 0.0001f)));
+
+        if (interaction is
+            CanvasInteraction.ResizeLeft
+            or CanvasInteraction.ResizeTopLeft
+            or CanvasInteraction.ResizeBottomLeft)
+        {
+            left =
+                Math.Min(
+                    currentX,
+                    right - minimum);
+        }
+
+        if (interaction is
+            CanvasInteraction.ResizeRight
+            or CanvasInteraction.ResizeTopRight
+            or CanvasInteraction.ResizeBottomRight)
+        {
+            right =
+                Math.Max(
+                    currentX,
+                    left + minimum);
+        }
+
+        if (interaction is
+            CanvasInteraction.ResizeTop
+            or CanvasInteraction.ResizeTopLeft
+            or CanvasInteraction.ResizeTopRight)
+        {
+            top =
+                Math.Min(
+                    currentY,
+                    bottom - minimum);
+        }
+
+        if (interaction is
+            CanvasInteraction.ResizeBottom
+            or CanvasInteraction.ResizeBottomLeft
+            or CanvasInteraction.ResizeBottomRight)
+        {
+            bottom =
+                Math.Max(
+                    currentY,
+                    top + minimum);
+        }
+
+        return Rectangle.FromLTRB(
+            left,
+            top,
+            right,
+            bottom);
+    }
+
+    private static Rectangle NormalizeRectangle(
+        PointF first,
+        PointF second)
+    {
+        int left =
+            (int)Math.Floor(
+                Math.Min(
+                    first.X,
+                    second.X));
+
+        int top =
+            (int)Math.Floor(
+                Math.Min(
+                    first.Y,
+                    second.Y));
+
+        int right =
+            (int)Math.Ceiling(
+                Math.Max(
+                    first.X,
+                    second.X));
+
+        int bottom =
+            (int)Math.Ceiling(
+                Math.Max(
+                    first.Y,
+                    second.Y));
+
+        if (right <= left)
+            right = left + 1;
+
+        if (bottom <= top)
+            bottom = top + 1;
+
+        return Rectangle.FromLTRB(
+            left,
+            top,
+            right,
+            bottom);
+    }
+
+    private void RaiseCropChanged()
+    {
+        CropChanged?.Invoke(
+            this,
+            EventArgs.Empty);
 
         Invalidate();
     }
@@ -706,25 +1643,20 @@ public class ImageEditorCanvas : Control
                 heightScale);
 
         float finalScale =
-            baseScale
-            * _watermarkScale;
+            baseScale * _watermarkScale;
 
         float watermarkWidth =
-            _watermarkImage.Width
-            * finalScale;
+            _watermarkImage.Width * finalScale;
 
         float watermarkHeight =
-            _watermarkImage.Height
-            * finalScale;
+            _watermarkImage.Height * finalScale;
 
         var sourceRectangle =
             new RectangleF(
                 _watermarkCenter.Value.X
                 - watermarkWidth / 2f,
-
                 _watermarkCenter.Value.Y
                 - watermarkHeight / 2f,
-
                 watermarkWidth,
                 watermarkHeight);
 
@@ -733,8 +1665,7 @@ public class ImageEditorCanvas : Control
                 sourceRectangle);
 
         Rectangle destinationRectangle =
-            Rectangle.Round(
-                destination);
+            Rectangle.Round(destination);
 
         if (destinationRectangle.Width <= 0
             || destinationRectangle.Height <= 0)
@@ -772,7 +1703,7 @@ public class ImageEditorCanvas : Control
     }
 
     // ============================================================
-    // KOORDINATE
+    // COORDINATES
     // ============================================================
 
     private PointF ClientToImage(
@@ -781,7 +1712,6 @@ public class ImageEditorCanvas : Control
         return new PointF(
             (point.X - _pan.X)
             / _zoom,
-
             (point.Y - _pan.Y)
             / _zoom);
     }
@@ -792,15 +1722,10 @@ public class ImageEditorCanvas : Control
         return new RectangleF(
             _pan.X
             + rectangle.X * _zoom,
-
             _pan.Y
             + rectangle.Y * _zoom,
-
-            rectangle.Width
-            * _zoom,
-
-            rectangle.Height
-            * _zoom);
+            rectangle.Width * _zoom,
+            rectangle.Height * _zoom);
     }
 
     private RectangleF ImageRectangleToClient(
@@ -809,36 +1734,20 @@ public class ImageEditorCanvas : Control
         return new RectangleF(
             _pan.X
             + rectangle.X * _zoom,
-
             _pan.Y
             + rectangle.Y * _zoom,
-
-            rectangle.Width
-            * _zoom,
-
-            rectangle.Height
-            * _zoom);
+            rectangle.Width * _zoom,
+            rectangle.Height * _zoom);
     }
-
-    // ============================================================
-    // HELPERS
-    // ============================================================
 
     private static bool Contains(
         Rectangle rectangle,
         PointF point)
     {
-        return point.X
-               >= rectangle.Left
-
-            && point.X
-               <= rectangle.Right
-
-            && point.Y
-               >= rectangle.Top
-
-            && point.Y
-               <= rectangle.Bottom;
+        return point.X >= rectangle.Left
+            && point.X <= rectangle.Right
+            && point.Y >= rectangle.Top
+            && point.Y <= rectangle.Bottom;
     }
 
     private void ClearWatermarkIfOutsideCrop()
@@ -850,12 +1759,68 @@ public class ImageEditorCanvas : Control
             _cropRectangle,
             _watermarkCenter.Value))
         {
-            _watermarkCenter =
-                null;
+            _watermarkCenter = null;
 
             WatermarkChanged?.Invoke(
                 this,
                 EventArgs.Empty);
         }
     }
+
+    protected override void Dispose(
+        bool disposing)
+    {
+        if (disposing)
+        {
+            CancelTileLoads();
+            ClearTileCache();
+            _tileSemaphore.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private enum CanvasInteraction
+    {
+        None,
+        Pan,
+        MoveCrop,
+        CreateFreeCrop,
+        ResizeLeft,
+        ResizeRight,
+        ResizeTop,
+        ResizeBottom,
+        ResizeTopLeft,
+        ResizeTopRight,
+        ResizeBottomLeft,
+        ResizeBottomRight
+    }
+
+    private readonly record struct TileKey(
+        int Level,
+        int X,
+        int Y);
+
+    private sealed class TileCacheItem
+    {
+        public Bitmap Bitmap { get; }
+        public long LastUsed { get; set; }
+
+        public TileCacheItem(
+            Bitmap bitmap,
+            long lastUsed)
+        {
+            Bitmap = bitmap;
+            LastUsed = lastUsed;
+        }
+    }
+
+    private readonly record struct TileRequest(
+        TileKey Key,
+        Rectangle SourceRectangle,
+        double DistanceFromCenter);
+
+    private readonly record struct HandleRectangle(
+        CanvasInteraction Interaction,
+        RectangleF Rectangle);
 }
