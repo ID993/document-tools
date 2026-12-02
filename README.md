@@ -2,7 +2,9 @@
 
 **Document Tools** je Windows x64 desktop aplikacija za praktičnu obradu PDF dokumenata, skeniranih arhivskih zapisa i velikih karata. Projekt je nastao iz stvarnog radnog procesa u kojem se često ponavljaju isti zadaci: dodavanje vodenog žiga, izdvajanje ili podjela PDF stranica, pregled velikih skenova, precizno cropanje te ručna obrada iznimki koje nije sigurno automatizirati.
 
-Aplikacija objedinjuje **brze jednokratne operacije** i **vizualni editor** u jednom alatu, bez potrebe za otvaranjem zasebnog grafičkog ili PDF programa za svaki korak.
+Aplikacija objedinjuje **brze jednokratne operacije**, **skupnu konverziju JPEG datoteka u PDF** i **vizualni editor** u jednom alatu, bez potrebe za otvaranjem zasebnog grafičkog ili PDF programa za svaki korak.
+
+Aktualna verzija: **v1.3.0**.
 
 ## Problem koji projekt rješava
 
@@ -11,6 +13,7 @@ Kod digitaliziranih arhivskih i tehničkih dokumenata tipičan workflow često u
 - dodavanje istog vodenog žiga na slike ili PDF dokumente
 - izdvajanje jedne stranice iz višestraničnog PDF-a
 - podjela dvostruke PDF stranice na lijevu i desnu polovicu
+- skupna konverzija velikog broja JPEG snimaka u zasebne jednostranične PDF-ove
 - rad s folderom od velikog broja jednostraničnih PDF-ova
 - pregled vrlo velikih TIFF karata bez rada isključivo na smanjenom previewu
 - izrezivanje A-formata ili proizvoljnog područja iz skena
@@ -32,6 +35,38 @@ Početni prozor služi za jednostavne operacije nad pojedinačnom datotekom:
 - drag-and-drop datoteke u aplikaciju
 
 PDF split radi nad PDF stranicom direktno preko page/crop boxova; ne renderira cijelu stranicu u bitmapu samo radi podjele.
+
+### Skupna konverzija JPEG u PDF
+
+Od verzije v1.3.0 aplikacija sadrži zaseban alat `JPEG u PDF` za pretvaranje svih JPG/JPEG datoteka iz odabranog foldera u pojedinačne jednostranične PDF dokumente.
+
+Funkcionalnosti:
+
+- odabir ulaznog foldera kroz dijalog ili povlačenjem foldera (drag & drop)
+- podrška za `.jpg` i `.jpeg` neovisno o velikim i malim slovima u ekstenziji
+- automatski odabir podfoldera `PDF` unutar ulaznog foldera, uz mogućnost ručne promjene odredišta
+- automatsko kreiranje izlaznog foldera pri pokretanju konverzije ako ne postoji
+- jedan PDF po slici, uz zadržavanje osnovnog naziva datoteke
+- prilagodba dimenzija PDF stranice proporcijama izvornog JPEG-a, bez nametanja A4 formata, margina ili smanjivanja rezolucije
+- izravno učitavanje JPEG-a u PDFsharp bez ručnog ponovnog JPEG kodiranja
+- preskakanje postojećih PDF-ova bez prepisivanja
+- asinkrono izvršavanje obrade uz prikaz postotka napretka
+- nastavak obrade nakon greške pojedine datoteke te završni pregled uspješnih, preskočenih i neuspješnih konverzija
+
+Primjer strukture nakon konverzije sa zadanim odredištem:
+
+```text
+Skenovi/
+├── 0001.jpg
+├── 0002.jpeg
+├── 0003.JPG
+└── PDF/
+    ├── 0001.pdf
+    ├── 0002.pdf
+    └── 0003.pdf
+```
+
+Izvorni JPEG-ovi ostaju netaknuti. Konverzija ne koristi profile kvalitete ručnog editora i ne dodaje vodeni žig. PDF stranica prilagođava se širini slike prema DPI podatku koji koristi PDFsharp, dok se visina određuje prema omjeru piksela. Pri različitim horizontalnim i vertikalnim DPI vrijednostima fizičke dimenzije ne moraju u potpunosti odgovarati izvorniku.
 
 ### Editor dokumenata i karata
 
@@ -226,13 +261,21 @@ Drugi primjer je rad s velikom katastarskom kartom:
 4. Po potrebi postavi vodeni žig.
 5. Spremi rezultat u arhivskom, standardnom ili kompaktnom profilu.
 
+Treći primjer je priprema foldera digitaliziranih JPEG snimaka za daljnju obradu:
+
+1. U glavnom prozoru klikni `JPEG u PDF`.
+2. Odaberi ulazni folder ili ga povuci na prozor alata.
+3. Provjeri automatski predloženu izlaznu putanju `PDF` unutar ulaznog foldera ili odaberi drugo odredište.
+4. Klikni `Pretvori u PDF` i prati napredak obrade.
+5. Provjeri završni izvještaj te po potrebi otvori kreirane jednostranične PDF-ove u editoru.
+
 ## Tehnologije
 
 Projekt je napisan u C# i koristi:
 
 - **.NET 10**
 - **Windows Forms** za desktop UI
-- **PDFsharp 6.2.4** za PDF manipulaciju i izvoz
+- **PDFsharp 6.2.4** za PDF manipulaciju, izvoz i JPEG u PDF konverziju
 - **PDFiumCore 155.0.8057** za prikaz i ponovno renderiranje PDF stranica pri zoomu
 - **BitMiracle.LibTiff.NET 2.4.660** za rad s velikim TIFF datotekama, tileovima i stripovima
 - **SkiaSharp 4.152.1** za WebP prikaz
@@ -248,7 +291,15 @@ Neke od važnijih komponenti:
 
 ```text
 MainForm
-  └─ brze operacije
+  ├─ brze operacije
+  ├─ otvaranje editora
+  └─ otvaranje JPEG u PDF alata
+
+JpegToPdfForm
+  ├─ odabir ulaznog i izlaznog foldera
+  ├─ drag & drop foldera
+  ├─ asinkrono pokretanje konverzije
+  └─ napredak i prikaz rezultata
 
 EditorForm
   ├─ navigacija kroz datoteke i stranice
@@ -268,6 +319,7 @@ IEditorDocumentSource / IRasterImageSource
   └─ raster slike
 
 Services
+  ├─ JpegToPdfService — pojedinačna i skupna konverzija JPEG u PDF
   ├─ PDF split / watermark
   ├─ crop export
   ├─ PDFium rendering
@@ -275,13 +327,14 @@ Services
   └─ image processing
 ```
 
-Ovakva podjela omogućuje da canvas i crop logika ne ovise direktno o tome dolazi li sadržaj iz PDF-a, TIFF-a ili obične slike.
+Ovakva podjela omogućuje da canvas i crop logika ne ovise direktno o tome dolazi li sadržaj iz PDF-a, TIFF-a ili obične slike. `JpegToPdfService` odvaja logiku konverzije od Windows Forms sučelja, dok `JpegToPdfForm` upravlja korisničkim unosom, napretkom i prikazom rezultata.
 
 ## Konkretni primjeri uporabe
 
 - brzo staviti vodeni žig na cijeli PDF prije slanja korisniku
 - izdvojiti jednu stranicu iz višestraničnog PDF-a i označiti je vodenim žigom
 - podijeliti jednu široku PDF stranicu na lijevu i desnu polovicu
+- pretvoriti folder sa stotinama JPEG snimaka u zasebne PDF-ove bez pojedinačnog otvaranja svake slike
 - pregledavati folder od stotina jednostraničnih PDF-ova bez ručnog otvaranja svakog u zasebnom programu
 - ručno izdvojiti više različitih područja iz jedne nestandardne skenirane stranice
 - napraviti A3/A2/A1 izrez i kada dio formata izlazi izvan originalnog skena
@@ -292,6 +345,10 @@ Ovakva podjela omogućuje da canvas i crop logika ne ovise direktno o tome dolaz
 
 - Aplikacija je namijenjena za **Windows x64**.
 - Brza obrada na početnom ekranu podržava JPG/JPEG, PNG i PDF; širi skup formata dostupan je u editoru.
+- Skupna JPEG u PDF konverzija obrađuje samo JPG/JPEG datoteke neposredno u odabranom folderu, bez rekurzivne obrade podfoldera.
+- Konverzija stvara zaseban PDF za svaku sliku; ne spaja slike u višestranični PDF i ne radi OCR.
+- Postojeći izlazni PDF preskače se prema nazivu, bez provjere njegova sadržaja. Datoteke poput `001.jpg` i `001.jpeg` imaju isto odredište `001.pdf`, pa se druga preskače.
+- Skupna obrada nema mogućnost otkazivanja; zatvaranje prozora alata onemogućeno je dok obrada traje.
 - PDF crop/export iz editora je trenutno **rasterizirani izlaz**. Tekst i vektori se kvalitetno ponovno renderiraju preko PDFiuma, ali spremljeni crop nije vektorski izrez izvornog PDF-a.
 - PDF u editoru koristi radnu mrežu od 300 DPI za koordinatni sustav i fizičke crop dimenzije.
 - Optimizirani TIFF renderer trenutno očekuje normaliziranu `TOPLEFT` orijentaciju.
@@ -336,6 +393,7 @@ Document Tools nije zamišljen kao generički demo editor, nego kao rješenje ko
 - pretvaranje stvarnog ponavljajućeg workflowa u desktop alat
 - rad s više dokumenata i grafičkih formata kroz zajedničke apstrakcije
 - nedestruktivnu obradu i zaštitu originalnih datoteka
+- skupnu obradu datoteka uz odvojenu poslovnu logiku, asinkrono izvršavanje, izvještavanje o napretku i obradu pojedinačnih grešaka
 - koordinatne transformacije za zoom, pan i crop
 - Undo/Redo state za crop bez kopiranja velikih bitmapa
 - region-based prikaz velikih TIFF i PDF dokumenata radi boljih performansi i kvalitete zooma
@@ -347,7 +405,7 @@ Za poslodavca projekt daje konkretniji signal od izoliranog tutorial projekta: p
 
 ## Sigurnost izvornika
 
-Aplikacija je projektirana tako da originalna datoteka ostane netaknuta. Crop, watermark i ostale transformacije spremaju se u novu izlaznu datoteku.
+Aplikacija je projektirana tako da originalna datoteka ostane netaknuta. Crop, watermark i ostale transformacije spremaju se u novu izlaznu datoteku. Skupna JPEG u PDF konverzija dodatno štiti postojeće izlazne PDF-ove od prepisivanja.
 
 ---
 
