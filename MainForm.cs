@@ -61,10 +61,19 @@ public class MainForm : Form
 
         _openEditorButton = new Button
         {
-            Text = "Otvori editor karte",
-            Width = 220,
+            Text = "Otvori uređivač datoteka",
+            Width = 240,
             Height = 40,
-            Left = 180,
+            Left = 40,
+            Top = 20
+        };
+
+        var openJpegToPdfButton = new Button
+        {
+            Text = "JPEG u PDF",
+            Width = 240,
+            Height = 40,
+            Left = 300,
             Top = 20
         };
 
@@ -233,6 +242,7 @@ public class MainForm : Form
         // ========================================================
 
         Controls.Add(_openEditorButton);
+        Controls.Add(openJpegToPdfButton);
 
         Controls.Add(quickToolsLabel);
 
@@ -261,6 +271,13 @@ public class MainForm : Form
         _openEditorButton.Click +=
             OpenEditorButton_Click;
 
+        openJpegToPdfButton.Click += (_, _) =>
+        {
+            using var form = new JpegToPdfForm();
+
+            form.ShowDialog(this);
+        };
+
         _browseButton.Click +=
             BrowseButton_Click;
 
@@ -287,6 +304,9 @@ public class MainForm : Form
 
         _dropLabel.DragDrop +=
             MainForm_DragDrop;
+
+        var jpegToPdfService = new JpegToPdfService();
+
     }
 
     // ============================================================
