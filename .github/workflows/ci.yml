@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    name: Windows x64 build, test, and publish
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TEST_PROJECT: tests/DocumentTools.Tests/DocumentTools.Tests.csproj
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/documenttools-dotnet
+        with:
+          dotnet-version: '10.0.x'
+          architecture: x64
+          skip-lts-prepass: true
+
+      - name: Verify runner and SDK
+        run: |
+          $sdk = dotnet --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:RUNNER_ARCH -ne 'X64' -or $sdk -notmatch '^10\.0\.\d+$') {
+            throw "Expected an x64 runner with a stable .NET 10 SDK. Found $env:RUNNER_ARCH / $sdk."
+          }
+          dotnet --info
+
+      - name: Restore application and tests
+        run: >
+          dotnet restore $env:TEST_PROJECT --runtime win-x64
+          --source https://api.nuget.org/v3/index.json
+
+      - name: Build application
+        run: dotnet build DocumentTools.csproj --configuration Release --runtime win-x64 --no-restore
+
+      - name: Run and verify regression suite
+        run: |
+          $results = Join-Path $env:RUNNER_TEMP 'documenttools-test-results'
+          dotnet test $env:TEST_PROJECT --configuration Release --runtime win-x64 --no-restore `
+            --results-directory $results --logger 'trx;LogFileName=ci.trx' `
+            --blame-hang --blame-hang-timeout 60s --blame-hang-dump-type none `
+            -- RunConfiguration.TreatNoTestsAsError=true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $trx = Join-Path $results 'ci.trx'
+          if (-not (Test-Path -LiteralPath $trx -PathType Leaf)) {
+            throw 'VSTest did not produce the expected TRX results.'
+          }
+          [xml] $report = Get-Content -LiteralPath $trx -Raw
+          $counts = $report.TestRun.ResultSummary.Counters
+          foreach ($counter in @('total', 'executed', 'passed', 'failed', 'notExecuted')) {
+            if ($null -eq $counts -or $counts.GetAttribute($counter) -notmatch '^\d+$') {
+              throw "The TRX report is missing a valid $counter counter."
+            }
+          }
+          $minimumTests = 51
+          if ([int]$counts.executed -lt $minimumTests -or
+              [int]$counts.executed -ne [int]$counts.total -or
+              [int]$counts.passed -ne [int]$counts.executed -or
+              [int]$counts.failed -ne 0 -or [int]$counts.notExecuted -ne 0) {
+            throw "Expected at least $minimumTests tests and every test to pass. Total: $($counts.total), executed: $($counts.executed), passed: $($counts.passed), failed: $($counts.failed), not executed: $($counts.notExecuted)."
+          }
+
+          $cases = @($report.TestRun.Results.UnitTestResult)
+          if ($cases.Count -ne [int]$counts.executed -or
+              @($cases | Where-Object { $_.outcome -ne 'Passed' }).Count -ne 0) {
+            throw 'The TRX test records do not match the passing test totals.'
+          }
+          $smoke = @($cases | Where-Object {
+            $_.testName -eq 'DocumentTools.Tests.PdfiumSmokeTests.EditorRendersSyntheticPdfPage' -and
+            $_.outcome -eq 'Passed'
+          })
+          if ($smoke.Count -ne 1) { throw 'The PDFium smoke test did not pass.' }
+
+          "Passed $($counts.passed) tests, including the PDFium smoke test." >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Verify production publish
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'documenttools-publish'
+          dotnet publish DocumentTools.csproj --configuration Release --runtime win-x64 `
+            --self-contained true --no-restore --output $output `
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:IncludeAllContentForSelfExtract=true -p:PublishTrimmed=false `
+            -p:DebugType=None -p:DebugSymbols=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $exe = Get-Item -LiteralPath (Join-Path $output 'DocumentTools.exe')
+          if ($exe.PSIsContainer -or $exe.Length -le 0) {
+            throw 'The publish did not produce a nonempty DocumentTools.exe.'
+          }
