@@ -36,7 +36,7 @@ public class PdfWatermarkService
             DrawWatermark(page, watermarkImage);
         }
 
-        document.Save(outputPath);
+        StagedPdf.Save(document, outputPath);
     }
 
     public void ExtractPageAndApplyWatermark(
@@ -74,7 +74,7 @@ public class PdfWatermarkService
             importedPage,
             watermarkImage);
 
-        outputDocument.Save(outputPath);
+        StagedPdf.Save(outputDocument, outputPath);
     }
 
     public int GetPageCount(string inputPath)

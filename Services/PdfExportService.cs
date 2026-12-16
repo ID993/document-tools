@@ -96,7 +96,8 @@ public class PdfExportService
                 widthPoints,
                 heightPoints);
 
-            document.Save(
+            StagedPdf.Save(
+                document,
                 outputPath);
         }
         finally
