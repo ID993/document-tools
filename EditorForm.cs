@@ -1402,11 +1402,10 @@ public class EditorForm : Form
             }
 
             bool isPdf = selectedExtension == ".pdf";
-            string confirmationPath = isPdf ? finalPath : dialog.FileName;
-            if (File.Exists(confirmationPath))
+            if (File.Exists(finalPath))
             {
                 if (MessageBox.Show(
-                    $"Datoteka već postoji:\n\n{confirmationPath}\n\nŽeliš li je prepisati?",
+                    $"Datoteka već postoji:\n\n{finalPath}\n\nŽeliš li je prepisati?",
                     "Potvrda prepisivanja",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning,
