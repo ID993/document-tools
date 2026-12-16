@@ -1388,37 +1388,29 @@ public class EditorForm : Form
         {
             outputPath = null;
             overwritePdf = false;
-            string selectedExtension = GetExtensionForFilterIndex(dialog.FilterIndex);
-            string finalPath = Path.ChangeExtension(dialog.FileName, selectedExtension);
-            if (IsOriginalPath(finalPath))
+            bool originalBlocked;
+            (outputPath, overwritePdf, originalBlocked) = SelectExportDestination(
+                dialog.FileName,
+                dialog.FilterIndex,
+                _sourcePath,
+                finalPath => MessageBox.Show(
+                    $"Datoteka već postoji:\n\n{finalPath}\n\nŽeliš li je prepisati?",
+                    "Potvrda prepisivanja",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2) == DialogResult.Yes);
+
+            if (originalBlocked)
             {
                 MessageBox.Show(
                     "Originalna datoteka se ne smije prepisati. Odaberi drugi naziv.",
                     "Originalna datoteka",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
+            }
+
+            if (outputPath is null)
                 args.Cancel = true;
-                return;
-            }
-
-            bool isPdf = selectedExtension == ".pdf";
-            if (File.Exists(finalPath))
-            {
-                if (MessageBox.Show(
-                    $"Datoteka već postoji:\n\n{finalPath}\n\nŽeliš li je prepisati?",
-                    "Potvrda prepisivanja",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                {
-                    args.Cancel = true;
-                    return;
-                }
-
-                overwritePdf = isPdf;
-            }
-
-            outputPath = finalPath;
         };
 
         if (dialog.ShowDialog() != DialogResult.OK || outputPath is null)
@@ -1529,6 +1521,26 @@ public class EditorForm : Form
         };
     }
 
+    internal static (string? OutputPath, bool OverwritePdf, bool OriginalBlocked) SelectExportDestination(
+        string fileName,
+        int filterIndex,
+        string? sourcePath,
+        Func<string, bool> confirmOverwrite)
+    {
+        string selectedExtension = GetExtensionForFilterIndex(filterIndex);
+        string finalPath = Path.ChangeExtension(fileName, selectedExtension);
+        if (IsOriginalPath(finalPath, sourcePath))
+            return (null, false, true);
+
+        if (!File.Exists(finalPath))
+            return (finalPath, false, false);
+
+        if (!confirmOverwrite(finalPath))
+            return (null, false, false);
+
+        return (finalPath, selectedExtension == ".pdf", false);
+    }
+
     private static string GetExtensionForFilterIndex(int filterIndex)
     {
         return filterIndex switch
@@ -1543,14 +1555,14 @@ public class EditorForm : Form
         };
     }
 
-    private bool IsOriginalPath(string path)
+    private static bool IsOriginalPath(string path, string? sourcePath)
     {
-        if (_sourcePath is null)
+        if (sourcePath is null)
             return false;
 
         return string.Equals(
             Path.GetFullPath(path),
-            Path.GetFullPath(_sourcePath),
+            Path.GetFullPath(sourcePath),
             StringComparison.OrdinalIgnoreCase);
     }
 
