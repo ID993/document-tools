@@ -31,14 +31,18 @@ public class MainForm : Form
 
     private readonly Button _applyButton;
 
-    public MainForm()
+    public MainForm() : this(returnToEditor: false)
+    {
+    }
+
+    internal MainForm(bool returnToEditor)
     {
         Text = "Document Tools";
 
         Width = 600;
         Height = 620;
 
-        StartPosition = FormStartPosition.CenterScreen;
+        StartPosition = returnToEditor ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen;
 
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
@@ -61,7 +65,7 @@ public class MainForm : Form
 
         _openEditorButton = new Button
         {
-            Text = "Otvori uređivač datoteka",
+            Text = returnToEditor ? "Vrati se u uređivač" : "Otvori uređivač datoteka",
             Width = 240,
             Height = 40,
             Left = 40,
@@ -241,35 +245,28 @@ public class MainForm : Form
         // CONTROLS
         // ========================================================
 
-        Controls.Add(_openEditorButton);
-        Controls.Add(openJpegToPdfButton);
-
-        Controls.Add(quickToolsLabel);
-
-        Controls.Add(_dropLabel);
-        Controls.Add(_browseButton);
-        Controls.Add(_selectedFileLabel);
-
-        Controls.Add(_processWholeFileRadioButton);
-        Controls.Add(_extractPageRadioButton);
-        Controls.Add(_splitPageRadioButton);
-
-        Controls.Add(_pageInfoLabel);
-
-        Controls.Add(_pageNumberLabel);
-        Controls.Add(_pageNumberInput);
-
-        Controls.Add(_opacityLabel);
-        Controls.Add(_opacityInput);
-
-        Controls.Add(_applyButton);
+        var content = new Panel { Dock = DockStyle.Fill, AllowDrop = true };
+        content.Controls.AddRange([
+            _openEditorButton, openJpegToPdfButton, quickToolsLabel,
+            _dropLabel, _browseButton, _selectedFileLabel,
+            _processWholeFileRadioButton, _extractPageRadioButton, _splitPageRadioButton,
+            _pageInfoLabel, _pageNumberLabel, _pageNumberInput,
+            _opacityLabel, _opacityInput, _applyButton
+        ]);
+        var menu = new MenuStrip();
+        menu.Items.Add(StartupWindowPreference.CreateSettingsMenu(this));
+        Controls.Add(content);
+        Controls.Add(menu);
+        MainMenuStrip = menu;
 
         // ========================================================
         // EVENTS
         // ========================================================
 
-        _openEditorButton.Click +=
-            OpenEditorButton_Click;
+        if (returnToEditor)
+            _openEditorButton.Click += (_, _) => Close();
+        else
+            _openEditorButton.Click += OpenEditorButton_Click;
 
         openJpegToPdfButton.Click += (_, _) =>
         {
@@ -298,6 +295,9 @@ public class MainForm : Form
 
         DragDrop +=
             MainForm_DragDrop;
+
+        content.DragEnter += MainForm_DragEnter;
+        content.DragDrop += MainForm_DragDrop;
 
         _dropLabel.DragEnter +=
             MainForm_DragEnter;

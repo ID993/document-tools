@@ -61,13 +61,17 @@ public class EditorForm : Form
 
     private readonly Label _statusLabel;
 
-    public EditorForm()
+    public EditorForm() : this(isStartupWindow: false)
+    {
+    }
+
+    internal EditorForm(bool isStartupWindow)
     {
         Text = "Editor dokumenata i karata";
         Width = 1480;
         Height = 920;
         MinimumSize = new Size(1120, 740);
-        StartPosition = FormStartPosition.CenterParent;
+        StartPosition = isStartupWindow ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent;
         AllowDrop = true;
         KeyPreview = true;
 
@@ -115,6 +119,28 @@ public class EditorForm : Form
 
         Controls.Add(_canvas);
         Controls.Add(sidePanel);
+
+        var tools = new ToolStripMenuItem("Alati");
+        if (isStartupWindow)
+        {
+            tools.DropDownItems.Add("Brza obrada", null, (_, _) =>
+            {
+                using var quickTools = new MainForm(returnToEditor: true);
+                quickTools.ShowDialog(this);
+            });
+        }
+
+        tools.DropDownItems.Add("JPEG u PDF", null, (_, _) =>
+        {
+            using var jpegToPdf = new JpegToPdfForm();
+            jpegToPdf.ShowDialog(this);
+        });
+
+        var menu = new MenuStrip();
+        menu.Items.Add(tools);
+        menu.Items.Add(StartupWindowPreference.CreateSettingsMenu(this));
+        Controls.Add(menu);
+        MainMenuStrip = menu;
 
         // ========================================================
         // SOURCE / NAVIGATION - KOMPAKTNO, BEZ PRAZNE LISTE

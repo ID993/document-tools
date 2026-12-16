@@ -7,6 +7,8 @@ internal static class Program
     {
         ApplicationConfiguration.Initialize();
 
-        Application.Run(new MainForm());
+        Application.Run(StartupWindowPreference.StartInEditor
+            ? new EditorForm(isStartupWindow: true)
+            : new MainForm());
     }
 }
