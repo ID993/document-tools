@@ -1353,24 +1353,51 @@ public class EditorForm : Form
             FileName = BuildSuggestedBaseName(),
             InitialDirectory = Path.GetDirectoryName(_sourcePath),
             AddExtension = true,
-            OverwritePrompt = true
+            OverwritePrompt = false
         };
 
-        if (dialog.ShowDialog() != DialogResult.OK)
-            return;
-
-        string extension = GetExtensionForFilterIndex(dialog.FilterIndex);
-        string outputPath = Path.ChangeExtension(dialog.FileName, extension);
-
-        if (IsOriginalPath(outputPath))
+        string? outputPath = null;
+        bool overwritePdf = false;
+        dialog.FileOk += (_, args) =>
         {
-            MessageBox.Show(
-                "Originalna datoteka se ne smije prepisati. Odaberi drugi naziv.",
-                "Originalna datoteka",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
+            outputPath = null;
+            overwritePdf = false;
+            string selectedExtension = GetExtensionForFilterIndex(dialog.FilterIndex);
+            string finalPath = Path.ChangeExtension(dialog.FileName, selectedExtension);
+            if (IsOriginalPath(finalPath))
+            {
+                MessageBox.Show(
+                    "Originalna datoteka se ne smije prepisati. Odaberi drugi naziv.",
+                    "Originalna datoteka",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                args.Cancel = true;
+                return;
+            }
+
+            bool isPdf = selectedExtension == ".pdf";
+            string confirmationPath = isPdf ? finalPath : dialog.FileName;
+            if (File.Exists(confirmationPath))
+            {
+                if (MessageBox.Show(
+                    $"Datoteka već postoji:\n\n{confirmationPath}\n\nŽeliš li je prepisati?",
+                    "Potvrda prepisivanja",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                {
+                    args.Cancel = true;
+                    return;
+                }
+
+                overwritePdf = isPdf;
+            }
+
+            outputPath = finalPath;
+        };
+
+        if (dialog.ShowDialog() != DialogResult.OK || outputPath is null)
             return;
-        }
 
         ExportProfile profile = GetSelectedExportProfile();
         IRasterImageSource source = _source;
@@ -1393,7 +1420,8 @@ public class EditorForm : Form
                     watermarkCenter,
                     watermarkCopy,
                     opacity,
-                    watermarkScale));
+                    watermarkScale,
+                    overwritePdf: overwritePdf));
 
             MarkCurrentPageAsProcessed();
 

@@ -20,7 +20,8 @@ public sealed class CropExportService
         Image watermarkImage,
         float opacity,
         float watermarkScale,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool overwritePdf = false)
     {
         if (cropRectangle.Width <= 0
             || cropRectangle.Height <= 0)
@@ -199,7 +200,8 @@ public sealed class CropExportService
                     source.DpiX,
                     source.DpiY,
                     profile,
-                    settings.JpegQuality);
+                    settings.JpegQuality,
+                    overwritePdf);
                 break;
 
             default:
@@ -296,7 +298,8 @@ public sealed class CropExportService
         float sourceDpiX,
         float sourceDpiY,
         ExportProfile profile,
-        long jpegQuality)
+        long jpegQuality,
+        bool overwrite)
     {
         double widthPoints =
             cropRectangle.Width
@@ -352,7 +355,7 @@ public sealed class CropExportService
             widthPoints,
             heightPoints);
 
-        document.Save(outputPath);
+        StagedPdf.Save(document, outputPath, overwrite);
     }
 
     private static void SaveJpegToStream(

@@ -12,6 +12,9 @@ public class PdfPageSplitService
         string leftOutputPath,
         string rightOutputPath)
     {
+        StagedPdf.CheckDestination(leftOutputPath);
+        StagedPdf.CheckDestination(rightOutputPath);
+
         using var inputDocument = PdfReader.Open(
             inputPath,
             PdfDocumentOpenMode.Import);
@@ -46,18 +49,31 @@ public class PdfPageSplitService
             new XPoint(middleX, y1),
             new XPoint(x2, y2));
 
-        CreateCroppedPdf(
+        using var left = StageCroppedPdf(
             sourcePage,
             leftRectangle,
             leftOutputPath);
 
-        CreateCroppedPdf(
+        using var right = StageCroppedPdf(
             sourcePage,
             rightRectangle,
             rightOutputPath);
+
+        left.Publish();
+        try
+        {
+            right.Publish();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException(
+                $"Lijevi PDF je spremljen:\n{leftOutputPath}\n\n" +
+                $"Desni PDF nije spremljen:\n{rightOutputPath}\n\n{ex.Message}",
+                ex);
+        }
     }
 
-    private static void CreateCroppedPdf(
+    private static StagedPdf StageCroppedPdf(
         PdfPage sourcePage,
         PdfRectangle cropRectangle,
         string outputPath)
@@ -74,6 +90,6 @@ public class PdfPageSplitService
         page.BleedBox = cropRectangle;
         page.ArtBox = cropRectangle;
 
-        outputDocument.Save(outputPath);
+        return StagedPdf.Create(outputDocument, outputPath);
     }
 }
