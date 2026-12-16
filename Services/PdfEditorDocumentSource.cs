@@ -1,13 +1,12 @@
+using System.Diagnostics;
 using PDFiumCore;
 
 namespace WatermarkApp.Services;
 
 public sealed class PdfEditorDocumentSource : IEditorDocumentSource
 {
-    private bool _disposed;
-
-    internal object SyncRoot { get; } = new();
-    internal FpdfDocumentT Document { get; private set; }
+    private readonly HashSet<PdfPageRasterImageSource> _openPages = new();
+    private FpdfDocumentT? _document;
 
     public string SourcePath { get; }
     public string DisplayName => Path.GetFileName(SourcePath);
@@ -16,55 +15,75 @@ public sealed class PdfEditorDocumentSource : IEditorDocumentSource
 
     public PdfEditorDocumentSource(string filePath)
     {
-        PdfiumRuntime.EnsureInitialized();
-
         SourcePath = filePath;
-        Document = fpdfview.FPDF_LoadDocument(filePath, null);
-
-        if (Document is null)
+        lock (PdfiumRuntime.SyncRoot)
         {
-            throw new InvalidOperationException(
-                "PDFium nije mogao otvoriti PDF dokument.");
-        }
+            PdfiumRuntime.EnsureInitialized();
+            FpdfDocumentT document = fpdfview.FPDF_LoadDocument(filePath, null);
+            if (document is null)
+                throw new InvalidOperationException("PDFium nije mogao otvoriti PDF dokument.");
 
-        PageCount = fpdfview.FPDF_GetPageCount(Document);
+            try
+            {
+                PageCount = fpdfview.FPDF_GetPageCount(document);
+                if (PageCount <= 0)
+                    throw new InvalidOperationException("PDF nema čitljivih stranica.");
 
-        if (PageCount <= 0)
-        {
-            fpdfview.FPDF_CloseDocument(Document);
-            throw new InvalidOperationException(
-                "PDF nema čitljivih stranica.");
+                _document = document;
+            }
+            catch
+            {
+                fpdfview.FPDF_CloseDocument(document);
+                throw;
+            }
         }
     }
 
     public IRasterImageSource OpenPage(int pageIndex)
     {
-        ThrowIfDisposed();
+        lock (PdfiumRuntime.SyncRoot)
+        {
+            GetDocumentLocked();
 
-        if (pageIndex < 0 || pageIndex >= PageCount)
-            throw new ArgumentOutOfRangeException(nameof(pageIndex));
+            if (pageIndex < 0 || pageIndex >= PageCount)
+                throw new ArgumentOutOfRangeException(nameof(pageIndex));
 
-        return new PdfPageRasterImageSource(this, pageIndex);
+            return new PdfPageRasterImageSource(this, pageIndex);
+        }
     }
 
-    private void ThrowIfDisposed()
+    internal FpdfDocumentT GetDocumentLocked()
     {
-        if (_disposed)
-            throw new ObjectDisposedException(nameof(PdfEditorDocumentSource));
+        Debug.Assert(Monitor.IsEntered(PdfiumRuntime.SyncRoot));
+        return _document ?? throw new ObjectDisposedException(nameof(PdfEditorDocumentSource));
+    }
+
+    internal void RegisterPageLocked(PdfPageRasterImageSource page)
+    {
+        Debug.Assert(Monitor.IsEntered(PdfiumRuntime.SyncRoot));
+        _openPages.Add(page);
+    }
+
+    internal void UnregisterPageLocked(PdfPageRasterImageSource page)
+    {
+        Debug.Assert(Monitor.IsEntered(PdfiumRuntime.SyncRoot));
+        _openPages.Remove(page);
     }
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
-
-        lock (SyncRoot)
+        lock (PdfiumRuntime.SyncRoot)
         {
-            if (_disposed)
+            if (_document is null)
                 return;
 
-            fpdfview.FPDF_CloseDocument(Document);
-            _disposed = true;
+            // Closing a page here leaves the collection intact until iteration is complete.
+            foreach (PdfPageRasterImageSource page in _openPages)
+                page.CloseLocked();
+
+            _openPages.Clear();
+            fpdfview.FPDF_CloseDocument(_document);
+            _document = null;
         }
     }
 }

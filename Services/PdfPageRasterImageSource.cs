@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
@@ -14,7 +15,6 @@ public sealed class PdfPageRasterImageSource : IRasterImageSource
 
     private readonly PdfEditorDocumentSource _owner;
     private FpdfPageT? _page;
-    private bool _disposed;
 
     public string SourcePath => _owner.SourcePath;
     public int PageIndex { get; }
@@ -33,49 +33,38 @@ public sealed class PdfPageRasterImageSource : IRasterImageSource
         _owner = owner;
         PageIndex = pageIndex;
 
-        lock (_owner.SyncRoot)
+        lock (PdfiumRuntime.SyncRoot)
         {
-            _page =
-                fpdfview.FPDF_LoadPage(
-                    _owner.Document,
-                    pageIndex);
+            FpdfDocumentT document = _owner.GetDocumentLocked();
+            FpdfPageT page = fpdfview.FPDF_LoadPage(document, pageIndex);
 
-            if (_page is null)
+            if (page is null)
             {
                 throw new InvalidOperationException(
                     $"PDF stranicu {pageIndex + 1} nije moguće otvoriti.");
             }
 
-            double widthPoints = 0;
-            double heightPoints = 0;
-
-            int ok =
-                fpdfview.FPDF_GetPageSizeByIndex(
-                    _owner.Document,
-                    pageIndex,
-                    ref widthPoints,
-                    ref heightPoints);
-
-            if (ok == 0
-                || widthPoints <= 0
-                || heightPoints <= 0)
+            try
             {
-                fpdfview.FPDF_ClosePage(_page);
-                _page = null;
+                double widthPoints = 0;
+                double heightPoints = 0;
+                int ok = fpdfview.FPDF_GetPageSizeByIndex(
+                    document, pageIndex, ref widthPoints, ref heightPoints);
 
-                throw new InvalidOperationException(
-                    "PDF stranica nema valjane dimenzije.");
+                if (ok == 0 || widthPoints <= 0 || heightPoints <= 0)
+                    throw new InvalidOperationException("PDF stranica nema valjane dimenzije.");
+
+                Width = Math.Max(1, (int)Math.Ceiling(widthPoints / 72.0 * WorkingDpi));
+                Height = Math.Max(1, (int)Math.Ceiling(heightPoints / 72.0 * WorkingDpi));
+
+                _owner.RegisterPageLocked(this);
+                _page = page;
             }
-
-            Width = Math.Max(
-                1,
-                (int)Math.Ceiling(
-                    widthPoints / 72.0 * WorkingDpi));
-
-            Height = Math.Max(
-                1,
-                (int)Math.Ceiling(
-                    heightPoints / 72.0 * WorkingDpi));
+            catch
+            {
+                fpdfview.FPDF_ClosePage(page);
+                throw;
+            }
         }
     }
 
@@ -95,92 +84,74 @@ public sealed class PdfPageRasterImageSource : IRasterImageSource
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        lock (_owner.SyncRoot)
+        double scaleX = outputSize.Width / (double)region.Width;
+        double scaleY = outputSize.Height / (double)region.Height;
+        int fullPageWidth = Math.Max(1, (int)Math.Ceiling(Width * scaleX));
+        int fullPageHeight = Math.Max(1, (int)Math.Ceiling(Height * scaleY));
+        int startX = -(int)Math.Round(region.X * scaleX);
+        int startY = -(int)Math.Round(region.Y * scaleY);
+        int flags = (int)(
+            RenderFlags.RenderAnnotations
+            | RenderFlags.OptimizeTextForLcd
+            | RenderFlags.LimitImageCacheSize);
+
+        var output = new Bitmap(outputSize.Width, outputSize.Height, PixelFormat.Format32bppArgb);
+        try
         {
-            ThrowIfDisposed();
-            cancellationToken.ThrowIfCancellationRequested();
-
-            FpdfPageT page = _page!;
-
-            FpdfBitmapT bitmap =
-                fpdfview.FPDFBitmapCreateEx(
-                    outputSize.Width,
-                    outputSize.Height,
-                    (int)FPDFBitmapFormat.BGRA,
-                    IntPtr.Zero,
-                    0);
-
-            if (bitmap is null)
-            {
-                throw new InvalidOperationException(
-                    "PDFium nije mogao alocirati bitmapu za prikaz.");
-            }
-
+            output.SetResolution(WorkingDpi, WorkingDpi);
+            BitmapData data = output.LockBits(
+                new Rectangle(Point.Empty, outputSize), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
             try
             {
-                fpdfview.FPDFBitmapFillRect(
-                    bitmap,
-                    0,
-                    0,
-                    outputSize.Width,
-                    outputSize.Height,
-                    0xFFFFFFFFUL);
+                byte[] row = new byte[outputSize.Width * 4];
 
-                double scaleX =
-                    outputSize.Width
-                    / (double)region.Width;
+                // Cancellation is checked on both sides of the wait. It cannot interrupt the monitor or a native render.
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (PdfiumRuntime.SyncRoot)
+                {
+                    FpdfPageT page = _page ?? throw new ObjectDisposedException(nameof(PdfPageRasterImageSource));
+                    cancellationToken.ThrowIfCancellationRequested();
 
-                double scaleY =
-                    outputSize.Height
-                    / (double)region.Height;
+                    FpdfBitmapT bitmap = fpdfview.FPDFBitmapCreateEx(
+                        outputSize.Width, outputSize.Height, (int)FPDFBitmapFormat.BGRA, IntPtr.Zero, 0);
+                    if (bitmap is null)
+                        throw new InvalidOperationException("PDFium nije mogao alocirati bitmapu za prikaz.");
 
-                int fullPageWidth = Math.Max(
-                    1,
-                    (int)Math.Ceiling(Width * scaleX));
-
-                int fullPageHeight = Math.Max(
-                    1,
-                    (int)Math.Ceiling(Height * scaleY));
-
-                int startX =
-                    -(int)Math.Round(region.X * scaleX);
-
-                int startY =
-                    -(int)Math.Round(region.Y * scaleY);
-
-                int flags =
-                    (int)(
-                        RenderFlags.RenderAnnotations
-                        | RenderFlags.OptimizeTextForLcd
-                        | RenderFlags.LimitImageCacheSize);
-
-                fpdfview.FPDF_RenderPageBitmap(
-                    bitmap,
-                    page,
-                    startX,
-                    startY,
-                    fullPageWidth,
-                    fullPageHeight,
-                    0,
-                    flags);
-
-                return CopyPdfiumBitmap(
-                    bitmap,
-                    outputSize.Width,
-                    outputSize.Height);
+                    try
+                    {
+                        fpdfview.FPDFBitmapFillRect(
+                            bitmap, 0, 0, outputSize.Width, outputSize.Height, 0xFFFFFFFFUL);
+                        fpdfview.FPDF_RenderPageBitmap(
+                            bitmap, page, startX, startY, fullPageWidth, fullPageHeight, 0, flags);
+                        CopyPdfiumBitmapLocked(bitmap, data, outputSize.Height, row);
+                    }
+                    finally
+                    {
+                        fpdfview.FPDFBitmapDestroy(bitmap);
+                    }
+                }
             }
             finally
             {
-                fpdfview.FPDFBitmapDestroy(bitmap);
+                output.UnlockBits(data);
             }
+
+            return output;
+        }
+        catch
+        {
+            output.Dispose();
+            throw;
         }
     }
 
-    private static Bitmap CopyPdfiumBitmap(
+    private static void CopyPdfiumBitmapLocked(
         FpdfBitmapT source,
-        int width,
-        int height)
+        BitmapData destination,
+        int height,
+        byte[] row)
     {
+        Debug.Assert(Monitor.IsEntered(PdfiumRuntime.SyncRoot));
         IntPtr sourceBase =
             fpdfview.FPDFBitmapGetBuffer(source);
 
@@ -194,77 +165,33 @@ public sealed class PdfPageRasterImageSource : IRasterImageSource
                 "PDFium nije vratio valjani pixel buffer.");
         }
 
-        var output = new Bitmap(
-            width,
-            height,
-            PixelFormat.Format32bppArgb);
-
-        output.SetResolution(WorkingDpi, WorkingDpi);
-
-        Rectangle rectangle = new(0, 0, width, height);
-        BitmapData data = output.LockBits(
-            rectangle,
-            ImageLockMode.WriteOnly,
-            PixelFormat.Format32bppArgb);
-
-        try
+        for (int y = 0; y < height; y++)
         {
-            int bytesPerRow = width * 4;
-            byte[] row = new byte[bytesPerRow];
+            Marshal.Copy(IntPtr.Add(sourceBase, y * sourceStride), row, 0, row.Length);
 
-            for (int y = 0; y < height; y++)
-            {
-                Marshal.Copy(
-                    IntPtr.Add(sourceBase, y * sourceStride),
-                    row,
-                    0,
-                    bytesPerRow);
-
-                IntPtr destinationRow =
-                    data.Stride >= 0
-                        ? IntPtr.Add(data.Scan0, y * data.Stride)
-                        : IntPtr.Add(
-                            data.Scan0,
-                            (height - 1 - y) * -data.Stride);
-
-                Marshal.Copy(
-                    row,
-                    0,
-                    destinationRow,
-                    bytesPerRow);
-            }
+            IntPtr destinationRow = destination.Stride >= 0
+                ? IntPtr.Add(destination.Scan0, y * destination.Stride)
+                : IntPtr.Add(destination.Scan0, (height - 1 - y) * -destination.Stride);
+            Marshal.Copy(row, 0, destinationRow, row.Length);
         }
-        finally
-        {
-            output.UnlockBits(data);
-        }
-
-        return output;
     }
 
-    private void ThrowIfDisposed()
+    internal void CloseLocked()
     {
-        if (_disposed || _page is null)
-            throw new ObjectDisposedException(nameof(PdfPageRasterImageSource));
+        Debug.Assert(Monitor.IsEntered(PdfiumRuntime.SyncRoot));
+        if (_page is null)
+            return;
+
+        fpdfview.FPDF_ClosePage(_page);
+        _page = null;
     }
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
-
-        lock (_owner.SyncRoot)
+        lock (PdfiumRuntime.SyncRoot)
         {
-            if (_disposed)
-                return;
-
-            if (_page is not null)
-            {
-                fpdfview.FPDF_ClosePage(_page);
-                _page = null;
-            }
-
-            _disposed = true;
+            CloseLocked();
+            _owner.UnregisterPageLocked(this);
         }
     }
 }

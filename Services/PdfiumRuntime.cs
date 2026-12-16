@@ -4,15 +4,13 @@ namespace WatermarkApp.Services;
 
 internal static class PdfiumRuntime
 {
-    private static readonly object Sync = new();
+    // All PDFium calls and native handle state use this monitor.
+    internal static object SyncRoot { get; } = new();
     private static bool _initialized;
 
     public static void EnsureInitialized()
     {
-        if (_initialized)
-            return;
-
-        lock (Sync)
+        lock (SyncRoot)
         {
             if (_initialized)
                 return;
