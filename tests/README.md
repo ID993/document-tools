@@ -56,3 +56,20 @@ Each test creates its own directory under the system temporary directory. Test d
 - In the live dialog, check directory selection and filenames containing dots, spaces, and Unicode. The automated suite exercises the Editor decision and services without driving the native dialog.
 
 The suite covers ordinary file failures and deliberately ordered collisions. Power loss, abrupt process termination, filesystem aliases, and behavior on network shares remain outside its verified coverage.
+
+## PDFium synchronization
+
+The PDFium synchronization tests hold the same process-wide monitor used by the app. A test worker signals that it is about to call a production method, and the test checks that the worker waits while the monitor is held. The monitor holder makes no native calls during that check. The tests use bounded waits and cover document and page operations, cancellation, disposal in either order, and rendered pixels that remain usable after the document closes.
+
+Cancellation is checked before waiting for PDFium's monitor and again after entering it. A cancellation request cannot interrupt the monitor wait or a native render already in progress.
+
+### Manual PDFium checks
+
+- With disposable PDFs, zoom and pan while switching pages and documents. Check that the preview updates and that navigation resumes after a render finishes.
+- Export a PDF crop while preview tiles are queued. Reopen a completed export and check the crop content and dimensions.
+- Close Editor during a PDF preview and during export. Check for hangs, native crashes, or managed errors.
+
+### Known issues outside DT-005
+
+- Canvas disposal can dispose its tile semaphore while a worker is still waiting on it or releasing it. The PDFium monitor does not coordinate semaphore disposal.
+- Closing Editor during crop export can dispose the active source before the worker uses it. PDFium now rejects use of closed handles, but the form still allows closing during export and does not drain that worker.
