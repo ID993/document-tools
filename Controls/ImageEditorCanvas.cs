@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -18,16 +19,15 @@ public class ImageEditorCanvas : Control
     private readonly Dictionary<TileKey, TileCacheItem>
         _tileCache = new();
 
-    private readonly HashSet<TileKey>
-        _loadingTiles = new();
-
     private readonly SemaphoreSlim
         _tileSemaphore = new(2);
 
-    private CancellationTokenSource
-        _tileCancellation = new();
-
-    private int _sourceVersion;
+    private readonly TaskScheduler _tileScheduler;
+    // The control thread owns generation, loading and cache state.
+    private readonly List<Task> _retiredTileGenerations = new();
+    private TileGeneration? _tileGeneration;
+    private bool _tileShutdown;
+    internal Task TileShutdownCompletion { get; private set; } = Task.CompletedTask;
     private long _cacheTick;
     private string? _lastRenderError;
 
@@ -67,8 +67,13 @@ public class ImageEditorCanvas : Control
     public bool HasImage =>
         _source is not null;
 
-    public ImageEditorCanvas()
+    public ImageEditorCanvas() : this(TaskScheduler.Default)
     {
+    }
+
+    internal ImageEditorCanvas(TaskScheduler tileScheduler)
+    {
+        _tileScheduler = tileScheduler;
         DoubleBuffered = true;
         ResizeRedraw = true;
         TabStop = true;
@@ -93,12 +98,18 @@ public class ImageEditorCanvas : Control
     public void SetSource(
         IRasterImageSource source)
     {
-        CancelTileLoads();
+        if (_tileShutdown)
+            return;
+
+        RetireTileGeneration();
+        if (_tileShutdown)
+            return;
+
         ClearTileCache();
 
         _source = source;
-        _sourceVersion++;
         _lastRenderError = null;
+        StartTileGeneration();
 
         _cropRectangle =
             new Rectangle(
@@ -124,23 +135,92 @@ public class ImageEditorCanvas : Control
 
     public void ClearSource()
     {
-        CancelTileLoads();
+        if (_tileShutdown)
+            return;
+
+        RetireTileGeneration();
         ClearTileCache();
 
         _source = null;
-        _sourceVersion++;
         _watermarkCenter = null;
         _lastRenderError = null;
 
         Invalidate();
     }
 
-    private void CancelTileLoads()
+    protected override void OnHandleCreated(EventArgs e)
     {
-        _tileCancellation.Cancel();
-        _tileCancellation.Dispose();
-        _tileCancellation = new CancellationTokenSource();
-        _loadingTiles.Clear();
+        StartTileGeneration();
+        base.OnHandleCreated(e);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        RetireTileGeneration();
+        base.OnHandleDestroyed(e);
+    }
+
+    private void StartTileGeneration()
+    {
+        if (!_tileShutdown && IsHandleCreated && _source is not null)
+            _tileGeneration ??= new TileGeneration();
+    }
+
+    private void RetireTileGeneration()
+    {
+        TileGeneration? generation = _tileGeneration;
+        _tileGeneration = null;
+        if (generation is null)
+            return;
+
+        PruneCompletedTasks(_retiredTileGenerations);
+        // Register retirement before callbacks can reenter disposal. Keep the token
+        // source alive until both cancellation and the scheduled tasks have settled.
+        var cancellationFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _retiredTileGenerations.Add(DisposeAfterTileTasksAsync(
+            generation.Cancellation, generation.Workers.Append(cancellationFinished.Task).ToArray()));
+        try
+        {
+            generation.Cancellation.Cancel();
+        }
+        catch (AggregateException ex)
+        {
+            Trace.TraceError("Tile cancellation failed: {0}", ex);
+        }
+        finally
+        {
+            cancellationFinished.SetResult();
+        }
+    }
+
+    private static void PruneCompletedTasks(List<Task> tasks) =>
+        tasks.RemoveAll(task =>
+        {
+            if (!task.IsCompleted)
+                return false;
+            if (task.Exception is { } error)
+                Trace.TraceError("Tile worker cleanup failed: {0}", error);
+            return true;
+        });
+
+    private static async Task DisposeAfterTileTasksAsync(IDisposable resource, Task[] tasks)
+    {
+        try
+        {
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // A scheduled task can be cancelled before its worker starts.
+        }
+        catch (Exception ex)
+        {
+            Trace.TraceError("Tile worker did not complete successfully: {0}", ex);
+        }
+        finally
+        {
+            resource.Dispose();
+        }
     }
 
     private void ClearTileCache()
@@ -625,146 +705,152 @@ public class ImageEditorCanvas : Control
             }
         }
 
-        if (_loadingTiles.Count >= MaxQueuedTiles)
+        TileGeneration? generation = _tileGeneration;
+        if (generation is null)
             return;
 
-        foreach (TileRequest request
-                 in requestedTiles
-                     .OrderBy(item =>
-                         item.DistanceFromCenter))
+        PruneTileLoads(generation);
+        foreach (TileRequest request in requestedTiles.OrderBy(item => item.DistanceFromCenter))
         {
-            if (_loadingTiles.Count >= MaxQueuedTiles)
+            if (generation.Loading.Count >= MaxQueuedTiles)
                 break;
 
             ScheduleTileLoad(request);
         }
     }
 
-    private void ScheduleTileLoad(
-        TileRequest request)
+    internal Task? ScheduleTileLoad(TileRequest request)
     {
-        if (_source is null)
-            return;
-
-        if (_tileCache.ContainsKey(request.Key)
-            || _loadingTiles.Contains(request.Key))
+        if (_tileShutdown || !IsHandleCreated || _source is not { } source
+            || _tileGeneration is not { } generation)
         {
-            return;
+            return null;
         }
 
-        _loadingTiles.Add(request.Key);
+        PruneTileLoads(generation);
+        if (generation.Loading.Count >= MaxQueuedTiles
+            || generation.Loading.ContainsKey(request.Key)
+            || _tileCache.ContainsKey(request.Key))
+        {
+            return null;
+        }
 
-        IRasterImageSource source = _source;
-        int version = _sourceVersion;
-        CancellationToken token =
-            _tileCancellation.Token;
+        CancellationToken token = generation.Cancellation.Token;
+        int level = request.Key.Level;
+        Size outputSize = new(
+            Math.Max(1, (int)Math.Ceiling(request.SourceRectangle.Width / (double)level)),
+            Math.Max(1, (int)Math.Ceiling(request.SourceRectangle.Height / (double)level)));
 
-        int level =
-            request.Key.Level;
+        // Track the scheduled task even when cancellation keeps its delegate from starting.
+        Task worker = Task.Factory.StartNew(
+            () => LoadTileAsync(generation, source, request, outputSize, token),
+            token, TaskCreationOptions.DenyChildAttach, _tileScheduler).Unwrap();
+        generation.Workers.Add(worker);
+        generation.Loading.Add(request.Key, worker);
+        return worker;
+    }
 
-        Size outputSize =
-            new(
-                Math.Max(
-                    1,
-                    (int)Math.Ceiling(
-                        request.SourceRectangle.Width
-                        / (double)level)),
-                Math.Max(
-                    1,
-                    (int)Math.Ceiling(
-                        request.SourceRectangle.Height
-                        / (double)level)));
+    private void PruneTileLoads(TileGeneration generation)
+    {
+        PruneCompletedTasks(_retiredTileGenerations);
+        PruneCompletedTasks(generation.Workers);
+        // A posting failure may complete a worker without a UI callback.
+        foreach (var loading in generation.Loading)
+        {
+            if (loading.Value.IsCompleted)
+                generation.Loading.Remove(loading.Key);
+        }
+    }
 
-        _ = Task.Run(
-            async () =>
+    private async Task LoadTileAsync(
+        TileGeneration generation,
+        IRasterImageSource source,
+        TileRequest request,
+        Size outputSize,
+        CancellationToken token)
+    {
+        Bitmap? bitmap = null;
+        Exception? renderError = null;
+        try
+        {
+            try
             {
-                Bitmap? bitmap = null;
-                Exception? error = null;
-
+                await _tileSemaphore.WaitAsync(token).ConfigureAwait(false);
                 try
                 {
-                    await _tileSemaphore
-                        .WaitAsync(token)
-                        .ConfigureAwait(false);
-
-                    try
-                    {
-                        token.ThrowIfCancellationRequested();
-
-                        bitmap =
-                            source.RenderRegion(
-                                request.SourceRectangle,
-                                outputSize,
-                                token);
-                    }
-                    finally
-                    {
-                        _tileSemaphore.Release();
-                    }
+                    token.ThrowIfCancellationRequested();
+                    bitmap = source.RenderRegion(request.SourceRectangle, outputSize, token);
                 }
-                catch (OperationCanceledException)
+                finally
                 {
+                    _tileSemaphore.Release();
                 }
-                catch (Exception ex)
-                {
-                    error = ex;
-                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                renderError = ex;
+            }
 
-                if (IsDisposed
-                    || !IsHandleCreated)
+            token.ThrowIfCancellationRequested();
+            await DispatchTileAsync(() =>
+            {
+                if (_tileShutdown || IsDisposed || Disposing || !IsHandleCreated
+                    || !ReferenceEquals(generation, _tileGeneration) || token.IsCancellationRequested)
                 {
-                    bitmap?.Dispose();
                     return;
                 }
 
-                try
+                generation.Loading.Remove(request.Key);
+                if (renderError is not null)
                 {
-                    BeginInvoke(
-                        (Action)(() =>
+                    _lastRenderError = renderError.Message;
+                }
+                else
+                {
+                    Bitmap? owned = Interlocked.Exchange(ref bitmap, null);
+                    try
+                    {
+                        if (owned is not null
+                            && _tileCache.TryAdd(request.Key, new TileCacheItem(owned, ++_cacheTick)))
                         {
-                            _loadingTiles.Remove(
-                                request.Key);
-
-                            if (version != _sourceVersion
-                                || token.IsCancellationRequested)
-                            {
-                                bitmap?.Dispose();
-                                return;
-                            }
-
-                            if (error is not null)
-                            {
-                                _lastRenderError =
-                                    error.Message;
-
-                                bitmap?.Dispose();
-                                Invalidate();
-                                return;
-                            }
-
-                            if (bitmap is not null)
-                            {
-                                _lastRenderError = null;
-
-                                _tileCache[
-                                    request.Key] =
-                                    new TileCacheItem(
-                                        bitmap,
-                                        ++_cacheTick);
-
-                                PruneTileCache();
-                            }
-
-                            Invalidate();
-                        }));
+                            owned = null; // The cache owns the bitmap from this point.
+                            _lastRenderError = null;
+                            PruneTileCache();
+                        }
+                    }
+                    finally
+                    {
+                        owned?.Dispose();
+                    }
                 }
-                catch (InvalidOperationException)
-                {
-                    bitmap?.Dispose();
-                }
-            },
-            token);
+
+                Invalidate();
+            }, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (InvalidOperationException) when (token.IsCancellationRequested)
+        {
+            // The handle can disappear before an invocation is posted.
+        }
+        catch (Exception ex)
+        {
+            Trace.TraceError("Tile delivery failed: {0}", ex);
+        }
+        finally
+        {
+            // An invoke can complete without running the callback. Whoever claims the
+            // bitmap atomically owns it, including when cancellation and delivery race.
+            Interlocked.Exchange(ref bitmap, null)?.Dispose();
+        }
     }
+
+    internal virtual Task DispatchTileAsync(Action callback, CancellationToken token) =>
+        InvokeAsync(callback, token);
 
     private void PruneTileCache()
     {
@@ -1770,11 +1856,15 @@ public class ImageEditorCanvas : Control
     protected override void Dispose(
         bool disposing)
     {
-        if (disposing)
+        if (disposing && !_tileShutdown)
         {
-            CancelTileLoads();
+            _tileShutdown = true;
+            RetireTileGeneration();
+            TileShutdownCompletion = DisposeAfterTileTasksAsync(
+                _tileSemaphore, _retiredTileGenerations.ToArray());
+            _retiredTileGenerations.Clear();
+            _source = null;
             ClearTileCache();
-            _tileSemaphore.Dispose();
         }
 
         base.Dispose(disposing);
@@ -1796,7 +1886,7 @@ public class ImageEditorCanvas : Control
         ResizeBottomRight
     }
 
-    private readonly record struct TileKey(
+    internal readonly record struct TileKey(
         int Level,
         int X,
         int Y);
@@ -1815,7 +1905,14 @@ public class ImageEditorCanvas : Control
         }
     }
 
-    private readonly record struct TileRequest(
+    private sealed class TileGeneration
+    {
+        public CancellationTokenSource Cancellation { get; } = new();
+        public List<Task> Workers { get; } = new();
+        public Dictionary<TileKey, Task> Loading { get; } = new();
+    }
+
+    internal readonly record struct TileRequest(
         TileKey Key,
         Rectangle SourceRectangle,
         double DistanceFromCenter);
