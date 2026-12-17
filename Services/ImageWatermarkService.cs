@@ -7,12 +7,22 @@ public class ImageWatermarkService
     private const float MaxWatermarkWidthPercentage = 0.15f;
     private const float MaxWatermarkHeightPercentage = 0.10f;
     private const long JpegQuality = 80L;
+    private readonly Func<Stream> _openWatermark;
+
+    public ImageWatermarkService() : this(EmbeddedResourceHelper.GetWatermarkStream)
+    {
+    }
+
+    internal ImageWatermarkService(Func<Stream> openWatermark)
+    {
+        _openWatermark = openWatermark;
+    }
+
     public void ApplyWatermark(
         string inputPath,
         string outputPath,
         float opacity = 0.15f)
     {
-
         if (opacity < 0f || opacity > 1f)
         {
             throw new ArgumentOutOfRangeException(
@@ -20,11 +30,18 @@ public class ImageWatermarkService
                 "Prozirnost mora biti između 0 i 1.");
         }
 
+        inputPath = Path.GetFullPath(inputPath);
+        outputPath = Path.GetFullPath(outputPath);
+        if (string.Equals(inputPath, outputPath, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Originalna datoteka se ne smije prepisati.");
+
+        StagedFile.CheckDestination(outputPath);
+
         using var originalImage =
             Image.FromFile(inputPath);
 
         using var watermarkStream =
-            EmbeddedResourceHelper.GetWatermarkStream();
+            _openWatermark();
 
         using var watermarkImage =
             Image.FromStream(watermarkStream);
@@ -136,8 +153,8 @@ public class ImageWatermarkService
     }
 
     private static void SaveImage(
-    Image image,
-    string outputPath)
+        Image image,
+        string outputPath)
     {
         string extension =
             Path.GetExtension(outputPath)
@@ -145,19 +162,16 @@ public class ImageWatermarkService
 
         if (extension is ".jpg" or ".jpeg")
         {
-            SaveJpeg(
-                image,
-                outputPath,
-                JpegQuality);
+            StagedFile.Save(
+                outputPath, stream => SaveJpeg(image, stream, JpegQuality), overwrite: false);
 
             return;
         }
 
         if (extension == ".png")
         {
-            image.Save(
-                outputPath,
-                ImageFormat.Png);
+            StagedFile.Save(
+                outputPath, stream => image.Save(stream, ImageFormat.Png), overwrite: false);
 
             return;
         }
@@ -168,7 +182,7 @@ public class ImageWatermarkService
 
     private static void SaveJpeg(
         Image image,
-        string outputPath,
+        Stream stream,
         long quality)
     {
         ImageCodecInfo jpegEncoder =
@@ -186,7 +200,7 @@ public class ImageWatermarkService
                 quality);
 
         image.Save(
-            outputPath,
+            stream,
             jpegEncoder,
             encoderParameters);
     }

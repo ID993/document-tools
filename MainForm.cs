@@ -765,6 +765,17 @@ public class MainForm : Form
                     GetOutputPath(
                         _selectedFilePath);
 
+                if (File.Exists(outputPath))
+                {
+                    MessageBox.Show(
+                        this,
+                        $"Obrada je preskočena jer izlazna datoteka već postoji:\n\n{outputPath}",
+                        "Preskočeno",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                    return;
+                }
+
                 _imageWatermarkService.ApplyWatermark(
                     _selectedFilePath,
                     outputPath,

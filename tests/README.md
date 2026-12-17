@@ -93,6 +93,12 @@ The DT-012 tests compare real exports to the prior file-based encoders and cover
 
 For manual verification, use a disposable image and repeat Save As for JPG, JPEG, PNG, TIF, and TIFF. Decline an overwrite and verify the existing file is preserved. Approve an overwrite and verify the result opens with the expected crop and quality. Try an approved replacement while a file handle denies delete sharing, then retry after releasing the handle. Confirm that Editor reports the failure and the original destination remains readable. A forced exit can leave a temporary file behind.
 
-### DT-012B unresolved finding
+## Quick Tools raster watermark publication
 
-Quick Tools raster watermarking writes JPEG and PNG directly to its generated `_watermarked` destination. It can replace an existing file without prompting, and a failure during encoding can leave a partial output. This workflow is outside DT-012.
+Quick Tools stages JPEG and PNG before publishing the usual `_watermarked` output beside the input. If that path already holds a file, Apply reports that processing was skipped. A file that appears later is preserved by the shared publisher and Quick Tools reports a collision.
+
+The DT-012B tests use wide and tall synthetic logos with opaque, semitransparent, and transparent regions. They check Quick Tools placement, scaling, and blending, JPEG quality 80, PNG dimensions and DPI, and active Editor crop watermark rendering. They also cover existing and locked destinations, late collisions, normalized original paths, corrupt inputs and logos, and temporary-file cleanup.
+
+For manual verification, apply Quick Tools watermarking to disposable JPG, JPEG, and PNG images. Reopen each output and check the watermark and dimensions. Run Apply again and confirm that the skip message names the output and that the input and output hashes are unchanged. Repeat with an existing output held open, and check that corrupt input or an unwritable destination reports an error without a success dialog.
+
+The current Quick Tools renderer truncates scaled logo dimensions to whole pixels. A very small input or an extreme logo aspect ratio can reduce one dimension to zero. Verify this edge case when reviewing the replacement logo. DT-012B preserves the existing geometry.
