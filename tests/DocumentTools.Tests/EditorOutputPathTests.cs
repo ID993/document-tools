@@ -54,7 +54,7 @@ public sealed class EditorOutputPathTests
         });
 
         Assert.Null(result.OutputPath);
-        Assert.False(result.OverwritePdf);
+        Assert.False(result.Overwrite);
         Assert.False(result.OriginalBlocked);
         Assert.Equal(expected, Assert.Single(prompts));
         Assert.Equal(before, TestFiles.Hash(expected));
@@ -85,10 +85,10 @@ public sealed class EditorOutputPathTests
             return true;
         });
 
-        Assert.Equal((expected, extension == ".pdf", false), result);
+        Assert.Equal((expected, true, false), result);
         Assert.Equal(expected, Assert.Single(prompts));
         Assert.Equal(before, TestFiles.Hash(expected));
-        TestFiles.SaveCrop(source, result.OutputPath!, TestContext.Current.CancellationToken, result.OverwritePdf);
+        TestFiles.SaveCrop(source, result.OutputPath!, TestContext.Current.CancellationToken, result.Overwrite);
 
         if (extension == ".pdf")
         {
@@ -126,7 +126,7 @@ public sealed class EditorOutputPathTests
             typed, 5, input, _ => throw new InvalidOperationException("Unexpected overwrite prompt."));
 
         Assert.Null(result.OutputPath);
-        Assert.False(result.OverwritePdf);
+        Assert.False(result.Overwrite);
         Assert.True(result.OriginalBlocked);
         Assert.Equal(before, TestFiles.Hash(input));
     }
@@ -144,7 +144,7 @@ public sealed class EditorOutputPathTests
         files.CreatePdf("late.pdf");
         string before = TestFiles.Hash(target);
         var token = TestContext.Current.CancellationToken;
-        Assert.Throws<IOException>(() => TestFiles.SaveCrop(source, result.OutputPath!, token, result.OverwritePdf));
+        Assert.Throws<IOException>(() => TestFiles.SaveCrop(source, result.OutputPath!, token, result.Overwrite));
 
         Assert.Equal(before, TestFiles.Hash(target));
         files.AssertNoTemporaryFiles();

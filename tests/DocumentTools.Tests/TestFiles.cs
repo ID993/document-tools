@@ -55,12 +55,12 @@ internal sealed class TestFiles : IDisposable
         IRasterImageSource source,
         string outputPath,
         CancellationToken cancellationToken,
-        bool overwritePdf = false)
+        bool overwrite = false)
     {
         using var watermark = new Bitmap(1, 1);
         new CropExportService().SaveCrop(
             source, new Rectangle(0, 0, 50, 50), outputPath, ExportProfile.Archive,
-            null, watermark, 0.15f, 1f, cancellationToken, overwritePdf);
+            null, watermark, 0.15f, 1f, cancellationToken, overwrite);
     }
 
     public static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
