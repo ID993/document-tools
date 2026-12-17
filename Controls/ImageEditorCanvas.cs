@@ -10,6 +10,7 @@ public class ImageEditorCanvas : Control
 {
     private const int BaseTilePixels = 512;
     private const int MaxCacheTiles = 96;
+    private const int MaxFailedTiles = 96;
     private const int MaxQueuedTiles = 12;
     private const float MaxWatermarkWidthPercentage = 0.30f;
     private const float MaxWatermarkHeightPercentage = 0.20f;
@@ -108,7 +109,6 @@ public class ImageEditorCanvas : Control
         ClearTileCache();
 
         _source = source;
-        _lastRenderError = null;
         StartTileGeneration();
 
         _cropRectangle =
@@ -143,7 +143,6 @@ public class ImageEditorCanvas : Control
 
         _source = null;
         _watermarkCenter = null;
-        _lastRenderError = null;
 
         Invalidate();
     }
@@ -170,9 +169,11 @@ public class ImageEditorCanvas : Control
     {
         TileGeneration? generation = _tileGeneration;
         _tileGeneration = null;
+        _lastRenderError = null;
         if (generation is null)
             return;
 
+        generation.Failed.Clear();
         PruneCompletedTasks(_retiredTileGenerations);
         // Register retirement before callbacks can reenter disposal. Keep the token
         // source alive until both cancellation and the scheduled tasks have settled.
@@ -450,6 +451,15 @@ public class ImageEditorCanvas : Control
                 32f);
 
         CenterImageInClient();
+        if (_tileGeneration is { Failed.Count: > 0 })
+        {
+            RetireTileGeneration();
+            if (_tileShutdown)
+                return;
+
+            StartTileGeneration();
+        }
+
         Invalidate();
     }
 
@@ -503,7 +513,7 @@ public class ImageEditorCanvas : Control
         graphics.InterpolationMode =
             InterpolationMode.HighQualityBilinear;
 
-        DrawTiles(graphics);
+        bool hasVisibleRenderError = DrawTiles(graphics);
         DrawImageBoundary(graphics);
         DrawWhiteCropPadding(graphics);
         DrawCrop(graphics);
@@ -522,12 +532,11 @@ public class ImageEditorCanvas : Control
                 "Povuci mišem za novi slobodni izrez.");
         }
 
-        if (!string.IsNullOrWhiteSpace(
-            _lastRenderError))
+        if (hasVisibleRenderError && _lastRenderError is { } renderError)
         {
             DrawErrorMessage(
                 graphics,
-                _lastRenderError);
+                renderError);
         }
     }
 
@@ -559,11 +568,11 @@ public class ImageEditorCanvas : Control
             (ClientSize.Height - size.Height) / 2f);
     }
 
-    private void DrawTiles(
+    private bool DrawTiles(
         Graphics graphics)
     {
         if (_source is null)
-            return;
+            return false;
 
         RectangleF visibleSource =
             GetVisibleSourceRectangle();
@@ -583,7 +592,7 @@ public class ImageEditorCanvas : Control
         if (visibleImage.Width <= 0
             || visibleImage.Height <= 0)
         {
-            return;
+            return false;
         }
 
         int level =
@@ -630,6 +639,9 @@ public class ImageEditorCanvas : Control
 
         var requestedTiles =
             new List<TileRequest>();
+        TileGeneration? generation = _tileGeneration;
+        bool failureLimitReached = generation is { Failed.Count: >= MaxFailedTiles };
+        bool hasVisibleRenderError = false;
 
         for (int tileY = firstTileY;
              tileY <= lastTileY;
@@ -680,6 +692,15 @@ public class ImageEditorCanvas : Control
                     continue;
                 }
 
+                if (generation is null)
+                    continue;
+
+                if (failureLimitReached || generation.Failed.Contains(key))
+                {
+                    hasVisibleRenderError = true;
+                    continue;
+                }
+
                 float centerX =
                     sourceRectangle.Left
                     + sourceRectangle.Width / 2f;
@@ -705,9 +726,8 @@ public class ImageEditorCanvas : Control
             }
         }
 
-        TileGeneration? generation = _tileGeneration;
         if (generation is null)
-            return;
+            return false;
 
         PruneTileLoads(generation);
         foreach (TileRequest request in requestedTiles.OrderBy(item => item.DistanceFromCenter))
@@ -717,6 +737,8 @@ public class ImageEditorCanvas : Control
 
             ScheduleTileLoad(request);
         }
+
+        return hasVisibleRenderError;
     }
 
     internal Task? ScheduleTileLoad(TileRequest request)
@@ -729,6 +751,8 @@ public class ImageEditorCanvas : Control
 
         PruneTileLoads(generation);
         if (generation.Loading.Count >= MaxQueuedTiles
+            || generation.Failed.Count >= MaxFailedTiles
+            || generation.Failed.Contains(request.Key)
             || generation.Loading.ContainsKey(request.Key)
             || _tileCache.ContainsKey(request.Key))
         {
@@ -788,6 +812,7 @@ public class ImageEditorCanvas : Control
             }
             catch (OperationCanceledException)
             {
+                return;
             }
             catch (Exception ex)
             {
@@ -806,7 +831,14 @@ public class ImageEditorCanvas : Control
                 generation.Loading.Remove(request.Key);
                 if (renderError is not null)
                 {
-                    _lastRenderError = renderError.Message;
+                    // Already scheduled workers can fail after new loads have been paused.
+                    if (generation.Failed.Count >= MaxFailedTiles)
+                        return;
+
+                    generation.Failed.Add(request.Key);
+                    _lastRenderError = string.IsNullOrWhiteSpace(renderError.Message)
+                        ? "Nije moguće prikazati dio dokumenta."
+                        : renderError.Message;
                 }
                 else
                 {
@@ -817,7 +849,6 @@ public class ImageEditorCanvas : Control
                             && _tileCache.TryAdd(request.Key, new TileCacheItem(owned, ++_cacheTick)))
                         {
                             owned = null; // The cache owns the bitmap from this point.
-                            _lastRenderError = null;
                             PruneTileCache();
                         }
                     }
@@ -1093,7 +1124,7 @@ public class ImageEditorCanvas : Control
             CreateUiFont();
 
         graphics.DrawString(
-            $"Greška prikaza: {message}",
+            $"Za ponovni pokušaj odaberi „Prilagodi prikazu”.\nGreška prikaza: {message}",
             font,
             textBrush,
             new RectangleF(
@@ -1910,6 +1941,7 @@ public class ImageEditorCanvas : Control
         public CancellationTokenSource Cancellation { get; } = new();
         public List<Task> Workers { get; } = new();
         public Dictionary<TileKey, Task> Loading { get; } = new();
+        public HashSet<TileKey> Failed { get; } = new();
     }
 
     internal readonly record struct TileRequest(

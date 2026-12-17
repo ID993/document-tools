@@ -75,6 +75,18 @@ The DT-008B tests run a dedicated WinForms STA message loop with a hidden canvas
 
 For manual verification, rapidly zoom and pan while switching PDF pages, documents, and image sources. Close Editor during active previews and watch for stale tiles, error dialogs, and hangs. Editor source disposal can still wait for an active preview render under its existing source lock.
 
+### Canvas render failure recovery
+
+A visible tile that fails rendering is attempted once per generation. Other tiles continue rendering until 96 distinct failures have been recorded. At that limit the canvas keeps drawing cached tiles and pauses new loads. **Prilagodi prikazu** retries missing tiles by starting a fresh generation while retaining valid cached tiles. Changing the source or recreating the canvas handle also starts a fresh generation.
+
+The DT-009 tests exercise the production paint path with the STA host and a controlled scheduler. They verify continued drawing and error reporting after a neighboring tile succeeds, recovery through Fit to View, zoom levels, the failure cap with workers still running, and cancellation and stale or undelivered results.
+
+For manual verification with a development raster source that throws for one visible tile, leave the view idle after the error, then repaint, pan, and zoom without changing tile level. Verify the failed key is not rendered again, other tiles still display, and the error remains visible when the failed tile is in view. Remove the injected fault and choose **Prilagodi prikazu**. Verify that the missing tile renders and cached tiles are reused.
+
+### Separate canvas cache-capacity issue
+
+When more than 96 tile keys are visible, insertion of a successfully rendered tile can evict another still-visible tile. The next paint can request the evicted tile again, creating repeated rendering even when every render succeeds. DT-009 leaves cache eviction unchanged.
+
 ## Editor export lifecycle
 
 The DT-008 tests run Editor on a dedicated WinForms STA thread. Synthetic raster sources pause the real crop exporter so tests can exercise close requests, overlapping Save As attempts, navigation, and direct disposal. One case exits the STA message loop before releasing the export and checks that the worker completes and frees its resources.
