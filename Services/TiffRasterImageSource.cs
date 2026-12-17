@@ -9,6 +9,7 @@ namespace WatermarkApp.Services;
 public sealed class TiffRasterImageSource : IRasterImageSource
 {
     private const float FallbackDpi = 300f;
+    private const string InvalidRasterSize = "Dimenzije TIFF rastera nije moguće sigurno obraditi.";
 
     private bool _disposed;
 
@@ -49,12 +50,12 @@ public sealed class TiffRasterImageSource : IRasterImageSource
                 $"TIFF stranicu {pageIndex + 1} nije moguće otvoriti.");
         }
 
-        Width = GetRequiredIntTag(
+        Width = GetRequiredDimension(
             tif,
             TiffTag.IMAGEWIDTH,
             "TIFF nema IMAGEWIDTH podatak.");
 
-        Height = GetRequiredIntTag(
+        Height = GetRequiredDimension(
             tif,
             TiffTag.IMAGELENGTH,
             "TIFF nema IMAGELENGTH podatak.");
@@ -92,15 +93,11 @@ public sealed class TiffRasterImageSource : IRasterImageSource
                 "Izlazna veličina mora biti veća od nule.");
         }
 
-        Rectangle bounds =
-            new(0, 0, Width, Height);
-
-        Rectangle region =
-            Rectangle.Intersect(
-                sourceRectangle,
-                bounds);
-
-        if (region.Width <= 0 || region.Height <= 0)
+        int left = Math.Max(0, sourceRectangle.X);
+        int top = Math.Max(0, sourceRectangle.Y);
+        long right = Math.Min(Width, (long)sourceRectangle.X + sourceRectangle.Width);
+        long bottom = Math.Min(Height, (long)sourceRectangle.Y + sourceRectangle.Height);
+        if (right <= left || bottom <= top)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(sourceRectangle),
@@ -108,6 +105,12 @@ public sealed class TiffRasterImageSource : IRasterImageSource
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+
+        Rectangle region = Rectangle.FromLTRB(left, top, (int)right, (int)bottom);
+        int outputLength = GetRasterLength(outputSize.Width, outputSize.Height);
+        long rowBytes = (long)outputSize.Width * sizeof(int);
+        if (rowBytes > int.MaxValue)
+            throw new InvalidOperationException(InvalidRasterSize);
 
         using Tiff tif =
             Tiff.Open(SourcePath, "r")
@@ -120,69 +123,43 @@ public sealed class TiffRasterImageSource : IRasterImageSource
                 $"TIFF stranicu {PageIndex + 1} nije moguće ponovno otvoriti.");
         }
 
-        int[] pixels =
-            new int[outputSize.Width * outputSize.Height];
+        if (GetRequiredDimension(tif, TiffTag.IMAGEWIDTH, "TIFF nema širinu.") != Width
+            || GetRequiredDimension(tif, TiffTag.IMAGELENGTH, "TIFF nema visinu.") != Height)
+            throw new InvalidOperationException("Dimenzije TIFF stranice promijenile su se nakon otvaranja.");
 
-        Array.Fill(
-            pixels,
-            unchecked((int)0xFFFFFFFF));
-
-        if (tif.IsTiled())
-        {
-            RenderTiled(
-                tif,
-                region,
-                outputSize,
-                pixels,
-                cancellationToken);
-        }
-        else
-        {
-            RenderStripped(
-                tif,
-                region,
-                outputSize,
-                pixels,
-                cancellationToken);
-        }
-
+        int[] pixels = tif.IsTiled()
+            ? RenderTiled(tif, region, outputSize, outputLength, cancellationToken)
+            : RenderStripped(tif, region, outputSize, outputLength, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         return CreateBitmapFromArgb(
             pixels,
             outputSize.Width,
-            outputSize.Height);
+            outputSize.Height,
+            (int)rowBytes);
     }
 
-    private static void RenderStripped(
+    private int[] RenderStripped(
         Tiff tif,
         Rectangle region,
         Size outputSize,
-        int[] output,
+        int outputLength,
         CancellationToken cancellationToken)
     {
-        int imageWidth =
-            GetRequiredIntTag(
-                tif,
-                TiffTag.IMAGEWIDTH,
-                "TIFF nema širinu.");
+        int rowsPerStrip = tif.GetFieldDefaulted(TiffTag.ROWSPERSTRIP)[0].ToInt();
+        if (rowsPerStrip == 0)
+            throw new InvalidOperationException(InvalidRasterSize);
+        if (rowsPerStrip < 0)
+            rowsPerStrip = Height; // The unsigned TIFF default appears as -1 to LibTiff's int API.
 
-        int imageHeight =
-            GetRequiredIntTag(
-                tif,
-                TiffTag.IMAGELENGTH,
-                "TIFF nema visinu.");
+        int stripLength = GetRasterLength(Width, Math.Min(rowsPerStrip, Height));
+        ValidateBlockEnd(SampleCoordinate(region.Top, region.Height, outputSize.Height - 1, outputSize.Height), rowsPerStrip);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        int rowsPerStrip =
-            GetOptionalIntTag(
-                tif,
-                TiffTag.ROWSPERSTRIP,
-                imageHeight);
-
-        if (rowsPerStrip <= 0)
-            rowsPerStrip = imageHeight;
+        var output = new int[outputLength];
+        var stripRaster = new int[stripLength];
 
         int currentStripStart = -1;
         int currentActualRows = 0;
-        int[]? stripRaster = null;
 
         for (int outputY = 0;
              outputY < outputSize.Height;
@@ -207,10 +184,10 @@ public sealed class TiffRasterImageSource : IRasterImageSource
                 currentActualRows =
                     Math.Min(
                         rowsPerStrip,
-                        imageHeight - stripStart);
+                        Height - stripStart);
 
-                stripRaster =
-                    new int[imageWidth * rowsPerStrip];
+                // Match a fresh raster even if the decoder leaves some pixels unwritten.
+                Array.Clear(stripRaster, 0, Width * currentActualRows);
 
                 if (!tif.ReadRGBAStrip(
                     stripStart,
@@ -224,17 +201,9 @@ public sealed class TiffRasterImageSource : IRasterImageSource
             int localY =
                 sourceY - currentStripStart;
 
-            int rasterY =
-                currentActualRows - 1 - localY;
-
-            rasterY =
-                Math.Clamp(
-                    rasterY,
-                    0,
-                    rowsPerStrip - 1);
-
+            int rasterY = currentActualRows - 1 - localY;
             int rasterRowOffset =
-                rasterY * imageWidth;
+                rasterY * Width;
 
             int outputRowOffset =
                 outputY * outputSize.Width;
@@ -251,7 +220,7 @@ public sealed class TiffRasterImageSource : IRasterImageSource
                         outputSize.Width);
 
                 int rgba =
-                    stripRaster![
+                    stripRaster[
                         rasterRowOffset + sourceX];
 
                 output[
@@ -259,27 +228,35 @@ public sealed class TiffRasterImageSource : IRasterImageSource
                     ToArgb(rgba);
             }
         }
+
+        return output;
     }
 
-    private static void RenderTiled(
+    private static int[] RenderTiled(
         Tiff tif,
         Rectangle region,
         Size outputSize,
-        int[] output,
+        int outputLength,
         CancellationToken cancellationToken)
     {
         int tileWidth =
-            GetRequiredIntTag(
+            GetRequiredDimension(
                 tif,
                 TiffTag.TILEWIDTH,
                 "TIFF nema TILEWIDTH podatak.");
 
         int tileHeight =
-            GetRequiredIntTag(
+            GetRequiredDimension(
                 tif,
                 TiffTag.TILELENGTH,
                 "TIFF nema TILELENGTH podatak.");
 
+        int tileLength = GetRasterLength(tileWidth, tileHeight);
+        ValidateBlockEnd(SampleCoordinate(region.Left, region.Width, outputSize.Width - 1, outputSize.Width), tileWidth);
+        ValidateBlockEnd(SampleCoordinate(region.Top, region.Height, outputSize.Height - 1, outputSize.Height), tileHeight);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var output = new int[outputLength];
         int currentTileY = -1;
 
         var tileRowCache =
@@ -329,7 +306,7 @@ public sealed class TiffRasterImageSource : IRasterImageSource
                     out int[]? tileRaster))
                 {
                     tileRaster =
-                        new int[tileWidth * tileHeight];
+                        new int[tileLength];
 
                     if (!tif.ReadRGBATile(
                         tileX,
@@ -370,6 +347,24 @@ public sealed class TiffRasterImageSource : IRasterImageSource
                     ToArgb(rgba);
             }
         }
+
+        return output;
+    }
+
+    private static int GetRasterLength(int width, int height)
+    {
+        long length = (long)width * height;
+        if (width <= 0 || height <= 0 || length > Array.MaxLength)
+            throw new InvalidOperationException(InvalidRasterSize);
+
+        return (int)length;
+    }
+
+    private static void ValidateBlockEnd(int lastSample, int blockSize)
+    {
+        // LibTiff computes the end of the requested strip or tile with signed int arithmetic.
+        if ((long)(lastSample / blockSize) * blockSize + blockSize > int.MaxValue)
+            throw new InvalidOperationException(InvalidRasterSize);
     }
 
     private static int SampleCoordinate(
@@ -413,7 +408,8 @@ public sealed class TiffRasterImageSource : IRasterImageSource
     private Bitmap CreateBitmapFromArgb(
         int[] pixels,
         int width,
-        int height)
+        int height,
+        int rowBytes)
     {
         var bitmap =
             new Bitmap(
@@ -421,55 +417,52 @@ public sealed class TiffRasterImageSource : IRasterImageSource
                 height,
                 PixelFormat.Format32bppArgb);
 
-        bitmap.SetResolution(
-            DpiX,
-            DpiY);
-
-        Rectangle rectangle =
-            new(0, 0, width, height);
-
-        BitmapData data =
-            bitmap.LockBits(
-                rectangle,
-                ImageLockMode.WriteOnly,
-                PixelFormat.Format32bppArgb);
-
         try
         {
-            if (data.Stride == width * 4)
+            bitmap.SetResolution(DpiX, DpiY);
+            BitmapData data = bitmap.LockBits(
+                new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
             {
-                Marshal.Copy(
-                    pixels,
-                    0,
-                    data.Scan0,
-                    pixels.Length);
-            }
-            else
-            {
-                for (int y = 0; y < height; y++)
-                {
-                    IntPtr rowPtr =
-                        IntPtr.Add(
-                            data.Scan0,
-                            y * data.Stride);
+                if (data.Scan0 == IntPtr.Zero || Math.Abs((long)data.Stride) < rowBytes)
+                    throw new InvalidOperationException("TIFF izlazni raster nema valjanu duljinu retka.");
 
-                    Marshal.Copy(
-                        pixels,
-                        y * width,
-                        rowPtr,
-                        width);
+                long lastRowOffset = (height - 1L) * data.Stride;
+                nint scan0 = data.Scan0;
+                checked
+                {
+                    // Address both ends of the buffer, including bitmaps with negative stride.
+                    _ = scan0 + (nint)Math.Min(0, lastRowOffset);
+                    _ = scan0 + (nint)(Math.Max(0, lastRowOffset) + rowBytes - 1);
+                    if (data.Stride == rowBytes)
+                    {
+                        Marshal.Copy(pixels, 0, data.Scan0, pixels.Length);
+                    }
+                    else
+                    {
+                        for (int y = 0; y < height; y++)
+                        {
+                            nint row = scan0 + (nint)((long)y * data.Stride);
+                            Marshal.Copy(pixels, y * width, row, width);
+                        }
+                    }
                 }
             }
-        }
-        finally
-        {
-            bitmap.UnlockBits(data);
-        }
+            finally
+            {
+                bitmap.UnlockBits(data);
+            }
 
-        return bitmap;
+            return bitmap;
+        }
+        catch
+        {
+            bitmap.Dispose();
+            throw;
+        }
     }
 
-    private static int GetRequiredIntTag(
+    private static int GetRequiredDimension(
         Tiff tif,
         TiffTag tag,
         string errorMessage)
@@ -483,21 +476,11 @@ public sealed class TiffRasterImageSource : IRasterImageSource
                 errorMessage);
         }
 
-        return values[0].ToInt();
-    }
+        int dimension = values[0].ToInt();
+        if (dimension <= 0)
+            throw new InvalidOperationException(InvalidRasterSize);
 
-    private static int GetOptionalIntTag(
-        Tiff tif,
-        TiffTag tag,
-        int fallback)
-    {
-        FieldValue[]? values =
-            tif.GetField(tag);
-
-        if (values is null || values.Length == 0)
-            return fallback;
-
-        return values[0].ToInt();
+        return dimension;
     }
 
     private static TiffOrientation GetOrientation(Tiff tif)

@@ -122,3 +122,11 @@ The DT-007 tests reopen both outputs of the real splitter and compare their PDFi
 For manual verification, split disposable PDFs at 0°, 90°, 180°, and 270° from Quick Tools. Open the `_left.pdf` and `_right.pdf` files beside the source and verify the markings and readable text on each side. Repeat with an offset crop rectangle and with an existing destination to check the error and preservation of the existing file.
 
 Page splitting is visual cropping. Content outside the visible page boundaries can remain embedded in either output, so the split files are unsuitable for secure redaction.
+
+## TIFF render memory
+
+The DT-010 tests cover exact pixels and DPI in stripped, tiled, and multipage TIFFs, including short final strips and oversized strip metadata. They also cover invalid sizes, cancellation, decode failure, and LZW crop exports with wide and tall synthetic logos. The allocation check warms the decoder and measures thread-local managed allocation during a 512 × 512 render of a synthetic 4096 × 4096 LZW page. It uses a 48 MiB ceiling to leave headroom for the decoder.
+
+For manual verification, open disposable striped and tiled TIFFs, including a multipage file with different page sizes and resolutions. Zoom, navigate between pages, and close Editor during preview. Reopen the file and verify that a watermarked TIFF crop keeps the expected pixels, DPI, and LZW compression.
+
+A genuine full-page TIFF strip still requires a full-width decode buffer. Large crop exports still hold the sampled raster, rendered bitmap, and export bitmap before encoding. The existing fixed-paper crop conversion can overflow with extreme DPI, and the visible-tile cache eviction issue described above remains open. With the pinned LibTiff decoder, a TIFF missing the rows-per-strip tag can return an empty raster even when decoding reports success. DT-010 preserves that existing behavior.
