@@ -67,14 +67,24 @@ Cancellation is checked before waiting for PDFium's monitor and again after ente
 
 - With disposable PDFs, zoom and pan while switching pages and documents. Check that the preview updates and that navigation resumes after a render finishes.
 - Export a PDF crop while preview tiles are queued. Reopen a completed export and check the crop content and dimensions.
-- Close Editor during a PDF preview and during export. Check for hangs, native crashes, or managed errors.
-
-### Known issues outside DT-005
-
-- Closing Editor during crop export can dispose the active source before the worker uses it. PDFium now rejects use of closed handles, but the form still allows closing during export and does not drain that worker.
+- Close Editor during a PDF preview. Check for hangs, native crashes, or managed errors. The export shutdown checks are below.
 
 ## Canvas tile worker lifecycle
 
 The DT-008B tests run a dedicated WinForms STA message loop with a hidden canvas. A controlled scheduler and synthetic raster sources exercise the production worker and dispatch paths without opening documents or requiring user input. The tests cover cancellation before startup and while waiting for a permit, multiple retired generations, handle recreation, stale loading keys, failed and undelivered callbacks, bitmap ownership, and repeated disposal.
 
-For manual verification, rapidly zoom and pan while switching PDF pages, documents, and image sources. Close Editor during active previews and watch for stale tiles, error dialogs, and hangs. Crop-export shutdown remains a separate issue. The canvas does not join preview workers on the UI thread, but Editor source disposal can still wait for an active render under its existing source lock.
+For manual verification, rapidly zoom and pan while switching PDF pages, documents, and image sources. Close Editor during active previews and watch for stale tiles, error dialogs, and hangs. Editor source disposal can still wait for an active preview render under its existing source lock.
+
+## Editor export lifecycle
+
+The DT-008 tests run Editor on a dedicated WinForms STA thread. Synthetic raster sources pause the real crop exporter so tests can exercise close requests, overlapping Save As attempts, navigation, and direct disposal. One case exits the STA message loop before releasing the export and checks that the worker completes and frees its resources.
+
+### Manual export checks
+
+- Start a large crop export from a disposable PDF. Try the close button and Alt+F4 while the export runs. Verify that Editor shows a wait message and remains responsive. Dismiss the completion message, reopen the output, and close Editor again. Repeat with Editor as the startup window and with Editor opened from Quick Tools.
+- During export, try Ctrl+S, Open File, Open Folder, file and page navigation, folder-list interaction, and dropping another file or folder. Verify that the selected document, page, folder list, and existing processed markers stay intact. Try the same commands again after export.
+- Cancel the native Save As dialog and retry. Then approve replacing a disposable PDF held open without write or delete sharing. Verify the error appears, the existing PDF is preserved, and a later export succeeds once the lock is released.
+
+### DT-012 unresolved finding
+
+Editor exports JPEG, PNG, and TIFF directly to their destination paths. A write failure or forced interruption during encoding can leave a partial image or damage an existing image approved for replacement. PDF publication already uses a temporary file in the destination directory.

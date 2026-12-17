@@ -23,6 +23,11 @@ public class EditorForm : Form
     private int _folderIndex = -1;
     private int _pageIndex;
     private bool _isExporting;
+    private bool _disposeStarted;
+    private Task? _exportWorker;
+
+    private bool IsEditorAlive => !_disposeStarted && !Disposing && !IsDisposed;
+    private const string ExportInProgressMessage = "Pričekaj da se trenutačni export završi.";
 
     private readonly ImageEditorCanvas _canvas;
 
@@ -722,13 +727,16 @@ public class EditorForm : Form
 
     private void OpenFileButton_Click(object? sender, EventArgs e)
     {
+        if (DocumentChangeBlocked())
+            return;
+
         using var dialog = new OpenFileDialog
         {
             Title = "Odaberi dokument / kartu / sken",
             Filter = EditorDocumentFactory.OpenFileDialogFilter
         };
 
-        if (dialog.ShowDialog() != DialogResult.OK)
+        if (dialog.ShowDialog() != DialogResult.OK || DocumentChangeBlocked())
             return;
 
         _folderFiles.Clear();
@@ -741,6 +749,9 @@ public class EditorForm : Form
 
     private void OpenFolderButton_Click(object? sender, EventArgs e)
     {
+        if (DocumentChangeBlocked())
+            return;
+
         using var dialog = new FolderBrowserDialog
         {
             Description =
@@ -755,6 +766,9 @@ public class EditorForm : Form
 
     private void OpenFolder(string folderPath)
     {
+        if (DocumentChangeBlocked())
+            return;
+
         string[] files = Directory
             .EnumerateFiles(
                 folderPath,
@@ -783,13 +797,25 @@ public class EditorForm : Form
         OpenDocument(_folderFiles[0], 0);
     }
 
-    private void OpenDocument(string filePath, int initialPageIndex)
+    private bool DocumentChangeBlocked()
     {
-        if (_isExporting)
-        {
-            _statusLabel.Text = "Pričekaj da se trenutačni export završi.";
+        if (!IsEditorAlive)
+            return true;
+
+        if (!_isExporting)
+            return false;
+
+        _statusLabel.Text = ExportInProgressMessage;
+        return true;
+    }
+
+    internal void OpenDocument(
+        string filePath,
+        int initialPageIndex,
+        Func<string, IEditorDocumentSource>? openDocument = null)
+    {
+        if (DocumentChangeBlocked())
             return;
-        }
 
         IEditorDocumentSource? newDocument = null;
         IRasterImageSource? newSource = null;
@@ -799,7 +825,9 @@ public class EditorForm : Form
             Cursor = Cursors.WaitCursor;
             _statusLabel.Text = "Otvaram dokument...";
 
-            newDocument = EditorDocumentFactory.Open(filePath);
+            newDocument = openDocument is null
+                ? EditorDocumentFactory.Open(filePath)
+                : openDocument(filePath);
 
             int pageIndex = Math.Clamp(
                 initialPageIndex,
@@ -861,7 +889,7 @@ public class EditorForm : Form
 
     private void OpenCurrentPage(int pageIndex)
     {
-        if (_document is null || _isExporting)
+        if (DocumentChangeBlocked() || _document is null)
             return;
 
         pageIndex = Math.Clamp(pageIndex, 0, _document.PageCount - 1);
@@ -912,7 +940,7 @@ public class EditorForm : Form
 
     private void NavigateFileRelative(int delta)
     {
-        if (_folderFiles.Count == 0)
+        if (DocumentChangeBlocked() || _folderFiles.Count == 0)
             return;
 
         int next = Math.Clamp(
@@ -929,7 +957,7 @@ public class EditorForm : Form
 
     private void NavigatePageRelative(int delta)
     {
-        if (_document is null)
+        if (DocumentChangeBlocked() || _document is null)
             return;
 
         int next = Math.Clamp(
@@ -945,6 +973,9 @@ public class EditorForm : Form
 
     private void FolderListBox_DoubleClick(object? sender, EventArgs e)
     {
+        if (DocumentChangeBlocked())
+            return;
+
         int index = _folderListBox.SelectedIndex;
 
         if (index < 0 || index >= _folderFiles.Count)
@@ -979,6 +1010,8 @@ public class EditorForm : Form
         try
         {
             _folderListBox.Items.Clear();
+            if (!IsEditorAlive)
+                return;
 
             for (int i = 0; i < _folderFiles.Count; i++)
             {
@@ -998,10 +1031,12 @@ public class EditorForm : Form
         }
         finally
         {
-            _folderListBox.EndUpdate();
+            if (IsEditorAlive)
+                _folderListBox.EndUpdate();
         }
 
-        UpdateNavigationControls();
+        if (IsEditorAlive)
+            UpdateNavigationControls();
     }
 
     private bool HasAnyProcessedPage(string filePath)
@@ -1066,7 +1101,7 @@ public class EditorForm : Form
 
     private void EditorForm_DragEnter(object? sender, DragEventArgs e)
     {
-        if (e.Data?.GetDataPresent(DataFormats.FileDrop) != true)
+        if (!IsEditorAlive || _isExporting || e.Data?.GetDataPresent(DataFormats.FileDrop) != true)
         {
             e.Effect = DragDropEffects.None;
             return;
@@ -1090,6 +1125,9 @@ public class EditorForm : Form
 
     private void EditorForm_DragDrop(object? sender, DragEventArgs e)
     {
+        if (DocumentChangeBlocked())
+            return;
+
         if (e.Data?.GetData(DataFormats.FileDrop) is not string[] files
             || files.Length == 0)
         {
@@ -1334,37 +1372,124 @@ public class EditorForm : Form
 
     private async void SaveAsButton_Click(object? sender, EventArgs e)
     {
-        if (_source is null
+        await SaveAsAsync(ShowSaveAsDialog, (message, title, icon) =>
+            MessageBox.Show(this, message, title, MessageBoxButtons.OK, icon));
+    }
+
+    internal async Task SaveAsAsync(
+        Func<string, (string? OutputPath, bool OverwritePdf)> selectDestination,
+        Action<string, string, MessageBoxIcon> notify)
+    {
+        if (!IsEditorAlive
+            || _isExporting
+            || _source is null
             || _sourcePath is null
             || _watermarkImage is null)
         {
             return;
         }
 
-        Rectangle crop = _canvas.CropRectangle;
-
-        if (crop.Width <= 0 || crop.Height <= 0)
+        _isExporting = true;
+        try
         {
-            MessageBox.Show(
-                "Izrez nije valjan.",
-                "Nema izreza",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
-            return;
-        }
-
-        float opacity = 0.15f;
-        float watermarkScale = 1f;
-
-        if (_canvas.WatermarkCenter is not null)
-        {
-            if (!TryGetOpacity(out opacity)
-                || !TryGetWatermarkScale(out watermarkScale))
+            string? outputPath;
+            try
             {
+                _saveAsButton.Enabled = false;
+                if (!IsEditorAlive)
+                    return;
+
+                _folderListBox.Enabled = false;
+                if (!IsEditorAlive)
+                    return;
+
+                Rectangle crop = _canvas.CropRectangle;
+                if (crop.Width <= 0 || crop.Height <= 0)
+                {
+                    notify("Izrez nije valjan.", "Nema izreza", MessageBoxIcon.Warning);
+                    return;
+                }
+
+                float opacity = 0.15f;
+                float watermarkScale = 1f;
+                if (_canvas.WatermarkCenter is not null
+                    && (!TryGetOpacity(out opacity) || !TryGetWatermarkScale(out watermarkScale)))
+                {
+                    return;
+                }
+
+                bool overwritePdf;
+                (outputPath, overwritePdf) = selectDestination(_sourcePath!);
+                if (outputPath is null || !IsEditorAlive)
+                    return;
+
+                ExportProfile profile = GetSelectedExportProfile();
+                PointF? watermarkCenter = _canvas.WatermarkCenter;
+                _statusLabel.Text = "Spremam izrez iz originalne rezolucije...";
+
+                // Control events during preparation can dispose the form before a worker exists.
+                if (!IsEditorAlive)
+                    return;
+
+                IRasterImageSource source = _source!;
+                Bitmap watermarkCopy = new(_watermarkImage!);
+                try
+                {
+                    _exportWorker = Task.Run(() =>
+                    {
+                        using (watermarkCopy)
+                        {
+                            _cropExportService.SaveCrop(
+                                source, crop, outputPath, profile, watermarkCenter, watermarkCopy,
+                                opacity, watermarkScale, overwritePdf: overwritePdf);
+                        }
+                    });
+                }
+                catch
+                {
+                    watermarkCopy.Dispose();
+                    throw;
+                }
+
+                await _exportWorker;
+            }
+            catch (Exception ex)
+            {
+                if (IsEditorAlive)
+                    _statusLabel.Text = "Spremanje nije uspjelo.";
+                if (IsEditorAlive)
+                    notify($"Izrez nije moguće spremiti:\n\n{ex.Message}", "Greška", MessageBoxIcon.Error);
                 return;
             }
-        }
 
+            if (!IsEditorAlive)
+                return;
+
+            MarkCurrentPageAsProcessed();
+            if (IsEditorAlive)
+                _statusLabel.Text = $"Spremljeno: {Path.GetFileName(outputPath)}";
+            if (IsEditorAlive)
+                notify($"Datoteka je spremljena:\n\n{outputPath}", "Gotovo", MessageBoxIcon.Information);
+        }
+        finally
+        {
+            _exportWorker = null;
+            try
+            {
+                if (IsEditorAlive)
+                    _folderListBox.Enabled = true;
+                if (IsEditorAlive)
+                    _saveAsButton.Enabled = _source is not null;
+            }
+            finally
+            {
+                _isExporting = false;
+            }
+        }
+    }
+
+    private (string? OutputPath, bool OverwritePdf) ShowSaveAsDialog(string sourcePath)
+    {
         using var dialog = new SaveFileDialog
         {
             Title = "Spremi izrez kao",
@@ -1377,7 +1502,7 @@ public class EditorForm : Form
                 "JPEG (*.jpeg)|*.jpeg",
             FilterIndex = 1,
             FileName = BuildSuggestedBaseName(),
-            InitialDirectory = Path.GetDirectoryName(_sourcePath),
+            InitialDirectory = Path.GetDirectoryName(sourcePath),
             AddExtension = true,
             OverwritePrompt = false
         };
@@ -1388,84 +1513,40 @@ public class EditorForm : Form
         {
             outputPath = null;
             overwritePdf = false;
+            if (!IsEditorAlive)
+            {
+                args.Cancel = true;
+                return;
+            }
+
             bool originalBlocked;
             (outputPath, overwritePdf, originalBlocked) = SelectExportDestination(
                 dialog.FileName,
                 dialog.FilterIndex,
-                _sourcePath,
-                finalPath => MessageBox.Show(
+                sourcePath,
+                finalPath => MessageBox.Show(this,
                     $"Datoteka već postoji:\n\n{finalPath}\n\nŽeliš li je prepisati?",
                     "Potvrda prepisivanja",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning,
                     MessageBoxDefaultButton.Button2) == DialogResult.Yes);
 
-            if (originalBlocked)
+            if (originalBlocked && IsEditorAlive)
             {
-                MessageBox.Show(
+                MessageBox.Show(this,
                     "Originalna datoteka se ne smije prepisati. Odaberi drugi naziv.",
                     "Originalna datoteka",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
             }
 
-            if (outputPath is null)
+            if (outputPath is null || !IsEditorAlive)
                 args.Cancel = true;
         };
 
-        if (dialog.ShowDialog() != DialogResult.OK || outputPath is null)
-            return;
-
-        ExportProfile profile = GetSelectedExportProfile();
-        IRasterImageSource source = _source;
-        PointF? watermarkCenter = _canvas.WatermarkCenter;
-
-        using var watermarkCopy = new Bitmap(_watermarkImage);
-
-        _isExporting = true;
-        _saveAsButton.Enabled = false;
-        _statusLabel.Text = "Spremam izrez iz originalne rezolucije...";
-
-        try
-        {
-            await Task.Run(() =>
-                _cropExportService.SaveCrop(
-                    source,
-                    crop,
-                    outputPath,
-                    profile,
-                    watermarkCenter,
-                    watermarkCopy,
-                    opacity,
-                    watermarkScale,
-                    overwritePdf: overwritePdf));
-
-            MarkCurrentPageAsProcessed();
-
-            _statusLabel.Text =
-                $"Spremljeno: {Path.GetFileName(outputPath)}";
-
-            MessageBox.Show(
-                $"Datoteka je spremljena:\n\n{outputPath}",
-                "Gotovo",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
-        }
-        catch (Exception ex)
-        {
-            _statusLabel.Text = "Spremanje nije uspjelo.";
-
-            MessageBox.Show(
-                $"Izrez nije moguće spremiti:\n\n{ex.Message}",
-                "Greška",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Error);
-        }
-        finally
-        {
-            _isExporting = false;
-            _saveAsButton.Enabled = _source is not null;
-        }
+        return dialog.ShowDialog(this) == DialogResult.OK
+            ? (outputPath, overwritePdf)
+            : (null, false);
     }
 
     private void MarkCurrentPageAsProcessed()
@@ -1475,7 +1556,6 @@ public class EditorForm : Form
 
         _processedPages.Add(BuildPageKey(_sourcePath, _pageIndex));
         RefreshFolderList();
-        UpdateNavigationControls();
     }
 
     private bool IsCurrentPageProcessed()
@@ -1716,16 +1796,86 @@ public class EditorForm : Form
         UpdateCropHistoryButtons();
     }
 
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (_isExporting && IsEditorAlive)
+        {
+            e.Cancel = true;
+            _statusLabel.Text = ExportInProgressMessage;
+        }
+    }
+
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        try
         {
-            _canvas.ClearSource();
-            _source?.Dispose();
-            _document?.Dispose();
-            _watermarkImage?.Dispose();
-        }
+            if (disposing && !_disposeStarted)
+            {
+                _disposeStarted = true;
+                IRasterImageSource? source = _source;
+                IEditorDocumentSource? document = _document;
+                Bitmap? watermark = _watermarkImage;
+                _source = null;
+                _document = null;
+                _watermarkImage = null;
 
-        base.Dispose(disposing);
+                try
+                {
+                    _canvas.ClearSource();
+                }
+                finally
+                {
+                    try
+                    {
+                        if (_exportWorker is { IsCompleted: false } worker)
+                            _ = DisposeAfterExportAsync(worker, source, document);
+                        else
+                        {
+                            // A finished worker's UI continuation might still be queued.
+                            if (_exportWorker is { IsFaulted: true } failedWorker)
+                                _ = failedWorker.Exception;
+
+                            DisposeSourceAndDocument(source, document);
+                        }
+                    }
+                    finally
+                    {
+                        watermark?.Dispose();
+                    }
+                }
+            }
+        }
+        finally
+        {
+            base.Dispose(disposing);
+        }
+    }
+
+    private static async Task DisposeAfterExportAsync(
+        Task worker, IRasterImageSource? source, IEditorDocumentSource? document)
+    {
+        // The form's message loop can already be gone when the worker settles.
+        await worker.ConfigureAwait(ConfigureAwaitOptions.ForceYielding | ConfigureAwaitOptions.SuppressThrowing);
+        try
+        {
+            DisposeSourceAndDocument(source, document);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceError($"Unable to dispose Editor export resources: {ex}");
+        }
+    }
+
+    private static void DisposeSourceAndDocument(IRasterImageSource? source, IEditorDocumentSource? document)
+    {
+        try
+        {
+            source?.Dispose();
+        }
+        finally
+        {
+            document?.Dispose();
+        }
     }
 }
