@@ -85,6 +85,14 @@ The DT-008 tests run Editor on a dedicated WinForms STA thread. Synthetic raster
 - During export, try Ctrl+S, Open File, Open Folder, file and page navigation, folder-list interaction, and dropping another file or folder. Verify that the selected document, page, folder list, and existing processed markers stay intact. Try the same commands again after export.
 - Cancel the native Save As dialog and retry. Then approve replacing a disposable PDF held open without write or delete sharing. Verify the error appears, the existing PDF is preserved, and a later export succeeds once the lock is released.
 
-### DT-012 unresolved finding
+## Editor raster publication
 
-Editor exports JPEG, PNG, and TIFF directly to their destination paths. A write failure or forced interruption during encoding can leave a partial image or damage an existing image approved for replacement. PDF publication already uses a temporary file in the destination directory.
+Editor stages JPEG, PNG, and TIFF in the destination directory and publishes only after encoding and closing the temporary file. The final filename selects the encoder. Save As approval authorizes replacement at the selected path. It does not identify a particular filesystem object, so a file that takes the place of an approved destination can also be replaced. If Save As accepted a free path, a file that appears there later is preserved.
+
+The DT-012 tests compare real exports to the prior file-based encoders and cover both extensions for JPEG and TIFF, all three JPEG quality profiles, and PNG. They also cover original-input protection, locked destinations, late collisions, partial writes, cancellation, and temporary-file cleanup. Cancellation is checked before staging and immediately before publication. It cannot interrupt synchronous encoding or a move already in progress.
+
+For manual verification, use a disposable image and repeat Save As for JPG, JPEG, PNG, TIF, and TIFF. Decline an overwrite and verify the existing file is preserved. Approve an overwrite and verify the result opens with the expected crop and quality. Try an approved replacement while a file handle denies delete sharing, then retry after releasing the handle. Confirm that Editor reports the failure and the original destination remains readable. A forced exit can leave a temporary file behind.
+
+### DT-012B unresolved finding
+
+Quick Tools raster watermarking writes JPEG and PNG directly to its generated `_watermarked` destination. It can replace an existing file without prompting, and a failure during encoding can leave a partial output. This workflow is outside DT-012.

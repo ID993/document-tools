@@ -44,14 +44,14 @@ public sealed class PdfSavingTests
         using (File.Open(target, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             var token = TestContext.Current.CancellationToken;
-            var error = Record.Exception(() => TestFiles.SaveCrop(source, target, token, overwritePdf: true));
+            var error = Record.Exception(() => TestFiles.SaveCrop(source, target, token, overwrite: true));
             Assert.True(error is IOException or UnauthorizedAccessException, $"Expected a file lock error, got {error}.");
         }
 
         Assert.Equal(before, TestFiles.Hash(target));
         files.AssertNoTemporaryFiles();
 
-        TestFiles.SaveCrop(source, target, TestContext.Current.CancellationToken, overwritePdf: true);
+        TestFiles.SaveCrop(source, target, TestContext.Current.CancellationToken, overwrite: true);
 
         TestFiles.AssertReadablePdf(target);
         Assert.NotEqual(before, TestFiles.Hash(target));
@@ -71,7 +71,7 @@ public sealed class PdfSavingTests
         cancellation.Cancel();
 
         Assert.ThrowsAny<OperationCanceledException>(
-            () => TestFiles.SaveCrop(source, target, cancellation.Token, overwritePdf: destinationExists));
+            () => TestFiles.SaveCrop(source, target, cancellation.Token, overwrite: destinationExists));
 
         Assert.Equal(before, File.Exists(target) ? TestFiles.Hash(target) : null);
         files.AssertNoTemporaryFiles();
@@ -88,7 +88,8 @@ public sealed class PdfSavingTests
         using var emptyDocument = new PdfDocument();
 
         Assert.Throws<InvalidOperationException>(
-            () => StagedPdf.Save(emptyDocument, target, overwrite: destinationExists));
+            () => StagedPdf.Save(
+                emptyDocument, target, overwrite: destinationExists, cancellationToken: TestContext.Current.CancellationToken));
 
         Assert.Equal(before, File.Exists(target) ? TestFiles.Hash(target) : null);
         files.AssertNoTemporaryFiles();

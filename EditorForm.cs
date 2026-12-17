@@ -1377,7 +1377,7 @@ public class EditorForm : Form
     }
 
     internal async Task SaveAsAsync(
-        Func<string, (string? OutputPath, bool OverwritePdf)> selectDestination,
+        Func<string, (string? OutputPath, bool Overwrite)> selectDestination,
         Action<string, string, MessageBoxIcon> notify)
     {
         if (!IsEditorAlive
@@ -1418,8 +1418,8 @@ public class EditorForm : Form
                     return;
                 }
 
-                bool overwritePdf;
-                (outputPath, overwritePdf) = selectDestination(_sourcePath!);
+                bool overwrite;
+                (outputPath, overwrite) = selectDestination(_sourcePath!);
                 if (outputPath is null || !IsEditorAlive)
                     return;
 
@@ -1441,7 +1441,7 @@ public class EditorForm : Form
                         {
                             _cropExportService.SaveCrop(
                                 source, crop, outputPath, profile, watermarkCenter, watermarkCopy,
-                                opacity, watermarkScale, overwritePdf: overwritePdf);
+                                opacity, watermarkScale, overwrite: overwrite);
                         }
                     });
                 }
@@ -1488,7 +1488,7 @@ public class EditorForm : Form
         }
     }
 
-    private (string? OutputPath, bool OverwritePdf) ShowSaveAsDialog(string sourcePath)
+    private (string? OutputPath, bool Overwrite) ShowSaveAsDialog(string sourcePath)
     {
         using var dialog = new SaveFileDialog
         {
@@ -1508,11 +1508,11 @@ public class EditorForm : Form
         };
 
         string? outputPath = null;
-        bool overwritePdf = false;
+        bool overwrite = false;
         dialog.FileOk += (_, args) =>
         {
             outputPath = null;
-            overwritePdf = false;
+            overwrite = false;
             if (!IsEditorAlive)
             {
                 args.Cancel = true;
@@ -1520,7 +1520,7 @@ public class EditorForm : Form
             }
 
             bool originalBlocked;
-            (outputPath, overwritePdf, originalBlocked) = SelectExportDestination(
+            (outputPath, overwrite, originalBlocked) = SelectExportDestination(
                 dialog.FileName,
                 dialog.FilterIndex,
                 sourcePath,
@@ -1545,7 +1545,7 @@ public class EditorForm : Form
         };
 
         return dialog.ShowDialog(this) == DialogResult.OK
-            ? (outputPath, overwritePdf)
+            ? (outputPath, overwrite)
             : (null, false);
     }
 
@@ -1601,7 +1601,7 @@ public class EditorForm : Form
         };
     }
 
-    internal static (string? OutputPath, bool OverwritePdf, bool OriginalBlocked) SelectExportDestination(
+    internal static (string? OutputPath, bool Overwrite, bool OriginalBlocked) SelectExportDestination(
         string fileName,
         int filterIndex,
         string? sourcePath,
@@ -1609,7 +1609,7 @@ public class EditorForm : Form
     {
         string selectedExtension = GetExtensionForFilterIndex(filterIndex);
         string finalPath = Path.ChangeExtension(fileName, selectedExtension);
-        if (IsOriginalPath(finalPath, sourcePath))
+        if (CropExportService.IsOriginalPath(finalPath, sourcePath))
             return (null, false, true);
 
         if (!File.Exists(finalPath))
@@ -1618,7 +1618,7 @@ public class EditorForm : Form
         if (!confirmOverwrite(finalPath))
             return (null, false, false);
 
-        return (finalPath, selectedExtension == ".pdf", false);
+        return (finalPath, true, false);
     }
 
     private static string GetExtensionForFilterIndex(int filterIndex)
@@ -1633,17 +1633,6 @@ public class EditorForm : Form
             6 => ".jpeg",
             _ => ".pdf"
         };
-    }
-
-    private static bool IsOriginalPath(string path, string? sourcePath)
-    {
-        if (sourcePath is null)
-            return false;
-
-        return string.Equals(
-            Path.GetFullPath(path),
-            Path.GetFullPath(sourcePath),
-            StringComparison.OrdinalIgnoreCase);
     }
 
     private void UpdateExportProfileInfo()

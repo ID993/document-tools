@@ -21,7 +21,7 @@ public sealed class CropExportService
         float opacity,
         float watermarkScale,
         CancellationToken cancellationToken = default,
-        bool overwritePdf = false)
+        bool overwrite = false)
     {
         if (cropRectangle.Width <= 0
             || cropRectangle.Height <= 0)
@@ -29,6 +29,10 @@ public sealed class CropExportService
             throw new InvalidOperationException(
                 "Izrez mora imati širinu i visinu veću od nule.");
         }
+
+        outputPath = Path.GetFullPath(outputPath);
+        if (IsOriginalPath(outputPath, source.SourcePath))
+            throw new IOException("Originalna datoteka se ne smije prepisati. Odaberi drugi naziv.");
 
         ExportSettings settings =
             GetSettings(
@@ -173,23 +177,20 @@ public sealed class CropExportService
         {
             case ".jpg":
             case ".jpeg":
-                SaveJpeg(
-                    output,
-                    outputPath,
-                    settings.JpegQuality);
+                StagedFile.Save(
+                    outputPath, stream => SaveJpegToStream(output, stream, settings.JpegQuality),
+                    overwrite, cancellationToken);
                 break;
 
             case ".tif":
             case ".tiff":
-                SaveTiff(
-                    output,
-                    outputPath);
+                StagedFile.Save(
+                    outputPath, stream => SaveTiff(output, stream), overwrite, cancellationToken);
                 break;
 
             case ".png":
-                output.Save(
-                    outputPath,
-                    ImageFormat.Png);
+                StagedFile.Save(
+                    outputPath, stream => output.Save(stream, ImageFormat.Png), overwrite, cancellationToken);
                 break;
 
             case ".pdf":
@@ -201,7 +202,8 @@ public sealed class CropExportService
                     source.DpiY,
                     profile,
                     settings.JpegQuality,
-                    overwritePdf);
+                    overwrite,
+                    cancellationToken);
                 break;
 
             default:
@@ -209,6 +211,10 @@ public sealed class CropExportService
                     $"Nepodržani izlazni format: {extension}");
         }
     }
+
+    internal static bool IsOriginalPath(string outputPath, string? sourcePath) =>
+        sourcePath is not null && string.Equals(
+            Path.GetFullPath(outputPath), Path.GetFullPath(sourcePath), StringComparison.OrdinalIgnoreCase);
 
     private static ExportSettings GetSettings(
         ExportProfile profile,
@@ -240,35 +246,9 @@ public sealed class CropExportService
         };
     }
 
-    private static void SaveJpeg(
-        Image image,
-        string outputPath,
-        long quality)
-    {
-        ImageCodecInfo jpegEncoder =
-            ImageCodecInfo
-                .GetImageEncoders()
-                .First(codec =>
-                    codec.FormatID
-                    == ImageFormat.Jpeg.Guid);
-
-        using var encoderParameters =
-            new EncoderParameters(1);
-
-        encoderParameters.Param[0] =
-            new EncoderParameter(
-                Encoder.Quality,
-                quality);
-
-        image.Save(
-            outputPath,
-            jpegEncoder,
-            encoderParameters);
-    }
-
     private static void SaveTiff(
         Image image,
-        string outputPath)
+        Stream stream)
     {
         ImageCodecInfo tiffEncoder =
             ImageCodecInfo
@@ -286,7 +266,7 @@ public sealed class CropExportService
                 (long)EncoderValue.CompressionLZW);
 
         image.Save(
-            outputPath,
+            stream,
             tiffEncoder,
             encoderParameters);
     }
@@ -299,7 +279,8 @@ public sealed class CropExportService
         float sourceDpiY,
         ExportProfile profile,
         long jpegQuality,
-        bool overwrite)
+        bool overwrite,
+        CancellationToken cancellationToken)
     {
         double widthPoints =
             cropRectangle.Width
@@ -355,7 +336,7 @@ public sealed class CropExportService
             widthPoints,
             heightPoints);
 
-        StagedPdf.Save(document, outputPath, overwrite);
+        StagedPdf.Save(document, outputPath, overwrite, cancellationToken);
     }
 
     private static void SaveJpegToStream(
