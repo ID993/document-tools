@@ -102,3 +102,11 @@ The DT-012B tests use wide and tall synthetic logos with opaque, semitransparent
 For manual verification, apply Quick Tools watermarking to disposable JPG, JPEG, and PNG images. Reopen each output and check the watermark and dimensions. Run Apply again and confirm that the skip message names the output and that the input and output hashes are unchanged. Repeat with an existing output held open, and check that corrupt input or an unwritable destination reports an error without a success dialog.
 
 The current Quick Tools renderer truncates scaled logo dimensions to whole pixels. A very small input or an extreme logo aspect ratio can reduce one dimension to zero. Verify this edge case when reviewing the replacement logo. DT-012B preserves the existing geometry.
+
+## Rotated PDF page splitting
+
+The DT-007 tests reopen both outputs of the real splitter and compare their PDFium renders with the displayed halves of the original. Asymmetric colored marks and a diagonal vector line detect reversed halves, incorrect clipping, and shifts. Fixtures cover quarter turns, equivalent and inherited rotations, fractional and negative box coordinates, and a CropBox extending beyond the MediaBox. Separate tests check rejected geometry, rejected rotations, and preservation of the page's drawing operators and embedded JPEG stream.
+
+For manual verification, split disposable PDFs at 0°, 90°, 180°, and 270° from Quick Tools. Open the `_left.pdf` and `_right.pdf` files beside the source and verify the markings and readable text on each side. Repeat with an offset crop rectangle and with an existing destination to check the error and preservation of the existing file.
+
+Page splitting is visual cropping. Content outside the visible page boundaries can remain embedded in either output, so the split files are unsuitable for secure redaction.
