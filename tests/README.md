@@ -71,5 +71,10 @@ Cancellation is checked before waiting for PDFium's monitor and again after ente
 
 ### Known issues outside DT-005
 
-- Canvas disposal can dispose its tile semaphore while a worker is still waiting on it or releasing it. The PDFium monitor does not coordinate semaphore disposal.
 - Closing Editor during crop export can dispose the active source before the worker uses it. PDFium now rejects use of closed handles, but the form still allows closing during export and does not drain that worker.
+
+## Canvas tile worker lifecycle
+
+The DT-008B tests run a dedicated WinForms STA message loop with a hidden canvas. A controlled scheduler and synthetic raster sources exercise the production worker and dispatch paths without opening documents or requiring user input. The tests cover cancellation before startup and while waiting for a permit, multiple retired generations, handle recreation, stale loading keys, failed and undelivered callbacks, bitmap ownership, and repeated disposal.
+
+For manual verification, rapidly zoom and pan while switching PDF pages, documents, and image sources. Close Editor during active previews and watch for stale tiles, error dialogs, and hangs. Crop-export shutdown remains a separate issue. The canvas does not join preview workers on the UI thread, but Editor source disposal can still wait for an active render under its existing source lock.
